@@ -629,14 +629,15 @@ func (s *ServiceState) UnmarshalYAML(_ context.Context, node ast.Node) error {
 	return nodeError(node, "a service must be enabled, disabled or masked")
 }
 
-// FileConfig is a file written as given. Its content is either Content, or
-// read from Source, a file in the files directory of the role or partial that
-// declares it.
+// FileConfig is a file written as given, or a symlink.
 type FileConfig struct {
 	Path    string `yaml:"path"`
 	Content *Value `yaml:"content"`
-	// Source is read when HostConfig merges the host's roles, and decrypted
-	// if its name ends in .age.
+	// Symlink, if set, makes it a symlink to Symlink instead of a file.
+	Symlink string `yaml:"symlink"`
+	// Source is a file in the files directory of the role or partial that
+	// declares it, used in place of Content. It's read when HostConfig merges
+	// the host's roles, and decrypted if its name ends in .age.
 	Source string `yaml:"source"`
 	Perms  `yaml:",inline"`
 	// AcceptRemote asks what to do when the file's been changed on the host,
@@ -772,6 +773,12 @@ func rootPerms(p Perms, mode fs.FileMode) Perms {
 // root:root 0644, or 0640 for a secret. As elsewhere, a named owner without a group means the
 // owner's primary group.
 func (f *FileConfig) reveal(keys *keyring) error {
+	if f.Symlink != "" {
+		if f.Content != nil || f.Source != "" || f.AcceptRemote || f.Template || f.Perms != (Perms{}) {
+			return errors.New("a symlink can't have content, source, accept_remote, template, owner, group or mode")
+		}
+		return nil
+	}
 	switch {
 	case f.Content != nil && f.Source != "":
 		return errors.New("set content or source, not both")
@@ -802,7 +809,7 @@ func (f *FileConfig) reveal(keys *keyring) error {
 			f.Hidden = true
 		}
 	default:
-		return errors.New("needs content or source")
+		return errors.New("needs content, source or symlink")
 	}
 	mode := fs.FileMode(0o644)
 	if f.Hidden {

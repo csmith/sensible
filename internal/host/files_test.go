@@ -596,6 +596,36 @@ func TestDisowned_RecordedForgetsFilesNoLongerAsWritten(t *testing.T) {
 	}
 }
 
+func TestDisowned_RecordsFindsSymlinks(t *testing.T) {
+	sys := newTestSys(t)
+	const dir = WrittenDir + "/files"
+	sys.write("/etc/real.conf", "content\n")
+	for path, target := range map[string]string{
+		"/etc/linked.conf":     "/etc/real.conf",
+		"/etc/retargeted.conf": "/etc/real.conf",
+	} {
+		record := SymlinkRecordIn(dir, path, target)
+		require.NoError(t, sys.Symlink(target, path))
+		sys.write(record.Path, record.Content)
+	}
+	require.NoError(t, sys.Symlink("/etc/other.conf", "/etc/retargeted.conf"))
+	r := Disowned{Name: "files", Records: dir}
+	ctx := withRunState(context.Background(), newRunState())
+
+	got, err := r.Leftovers(ctx, sys)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/etc/linked.conf"}, got)
+
+	change, err := r.Check(ctx, sys)
+	require.NoError(t, err)
+	assert.Equal(t, "forget record of /etc/retargeted.conf\n", change.Diff)
+
+	require.NoError(t, r.Prune(ctx, sys, "/etc/linked.conf"))
+	assert.False(t, sys.exists("/etc/linked.conf"))
+	assert.False(t, sys.exists(recordPath(dir, "/etc/linked.conf")))
+	assert.True(t, sys.exists("/etc/real.conf"))
+}
+
 func TestDisowned_RecordsFindsFilesAtAnyPath(t *testing.T) {
 	sys := newTestSys(t)
 	const dir = WrittenDir + "/files"
@@ -765,6 +795,32 @@ func TestSymlink_RefusesToReplaceFile(t *testing.T) {
 	sys.write("/usr/local/bin/vi", "binary")
 
 	_, err := Symlink{Path: "/usr/local/bin/vi", Target: "/usr/bin/vim"}.Check(context.Background(), sys)
+
+	assert.Error(t, err)
+}
+
+func TestSymlink_ReplacesFileWhenAsked(t *testing.T) {
+	sys := newTestSys(t)
+	sys.write("/etc/resolv.conf", "nameserver 192.0.2.1\n")
+	sys.write("/run/systemd/resolve/stub-resolv.conf", "nameserver 127.0.0.53\n")
+
+	change := checkApply(
+		t,
+		sys,
+		Symlink{Path: "/etc/resolv.conf", Target: "/run/systemd/resolve/stub-resolv.conf", Replace: true},
+	)
+
+	assert.Equal(t, "replace file with symlink to /run/systemd/resolve/stub-resolv.conf\n", change.Diff)
+	target, err := sys.Readlink("/etc/resolv.conf")
+	require.NoError(t, err)
+	assert.Equal(t, "/run/systemd/resolve/stub-resolv.conf", target)
+}
+
+func TestSymlink_RefusesToReplaceDirectory(t *testing.T) {
+	sys := newTestSys(t)
+	sys.write("/etc/thing/file", "")
+
+	_, err := Symlink{Path: "/etc/thing", Target: "/usr/share/thing", Replace: true}.Check(context.Background(), sys)
 
 	assert.Error(t, err)
 }

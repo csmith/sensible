@@ -220,6 +220,8 @@ type Disowned struct {
 type Symlink struct {
 	Path   string `json:"path"`
 	Target string `json:"target"`
+	// Replace replaces a regular file at Path, which is otherwise an error.
+	Replace bool `json:"replace,omitempty"`
 }
 
 // Package manages a package with the OS's package manager.

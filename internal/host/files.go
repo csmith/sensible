@@ -351,7 +351,7 @@ func (r Disowned) staleRecords(ctx context.Context, sys Sys) ([]string, error) {
 			return nil, err
 		case r.Dirs:
 			ok = info.IsDir()
-		case info.IsRegular():
+		case info.IsRegular() || info.IsSymlink():
 			if ok, err = isRecorded(sys, r.recordPath(path), path); err != nil {
 				return nil, err
 			}
@@ -402,7 +402,7 @@ func (r Disowned) matches(sys Sys, path string) (bool, error) {
 		return len(names) == 0, err
 	case r.Header != "" && info.IsRegular():
 		return hasHeader(sys, path, r.Header)
-	case r.Records != "" && info.IsRegular():
+	case r.Records != "" && (info.IsRegular() || info.IsSymlink()):
 		return isRecorded(sys, r.recordPath(path), path)
 	case r.Target != "" && info.IsSymlink():
 		target, err := sys.Readlink(path)
@@ -506,6 +506,12 @@ func WrittenRecordIn(dir string, f File) File {
 	}
 }
 
+// SymlinkRecordIn records the symlink at path to target in dir, for a
+// Disowned with Records, which must exist.
+func SymlinkRecordIn(dir, path, target string) File {
+	return WrittenRecordIn(dir, File{Path: path, Content: target})
+}
+
 // DirRecordIn records the directory at path in dir, for a Disowned with
 // Records and Dirs, which must exist.
 func DirRecordIn(dir, path string) File {
@@ -526,7 +532,8 @@ func RecordedFile(path string) (string, bool) {
 	return file, err == nil && filepath.IsAbs(file)
 }
 
-// isRecorded reports whether path is as the WrittenRecord at record says.
+// isRecorded reports whether path, a regular file or a symlink, is as the
+// WrittenRecord at record says.
 func isRecorded(sys Sys, record, path string) (bool, error) {
 	sum, err := sys.ReadFile(record)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -535,8 +542,18 @@ func isRecorded(sys Sys, record, path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	content, err := sys.ReadFile(path)
+	info, err := sys.Lstat(path)
 	if err != nil {
+		return false, err
+	}
+	var content []byte
+	if info.IsSymlink() {
+		target, err := sys.Readlink(path)
+		if err != nil {
+			return false, err
+		}
+		content = []byte(target)
+	} else if content, err = sys.ReadFile(path); err != nil {
 		return false, err
 	}
 	return strings.TrimSpace(string(sum)) == contentSum(content), nil
@@ -554,6 +571,9 @@ func (r Symlink) Check(ctx context.Context, sys Sys) (Change, error) {
 	}
 	if err != nil {
 		return Change{}, err
+	}
+	if r.Replace && info.IsRegular() {
+		return drift(fmt.Sprintf("replace file with symlink to %s\n", r.Target)), nil
 	}
 	if !info.IsSymlink() {
 		return Change{}, fmt.Errorf("%s exists and isn't a symlink", r.Path)

@@ -2117,7 +2117,7 @@ func assertWritten(t *testing.T, rs host.ResourceList, d host.Disowned, pattern 
 	t.Helper()
 	written := 0
 	for _, r := range rs {
-		p, ok := writtenPath(r)
+		p, ok := declaredPath(r)
 		if match, _ := filepath.Match(pattern, p); !ok || !match {
 			continue
 		}
@@ -2131,11 +2131,14 @@ func assertWritten(t *testing.T, rs host.ResourceList, d host.Disowned, pattern 
 		if l, ok := r.(host.Symlink); ok && d.Target != "" {
 			assert.Equal(t, d.Target, l.Target)
 		}
+		if l, ok := r.(host.Symlink); ok && d.Records != "" {
+			assert.Contains(t, rs, host.SymlinkRecordIn(d.Records, l.Path, l.Target), "%s isn't recorded", p)
+		}
 	}
 	assert.NotZero(t, written, "nothing writes %s", pattern)
 }
 
-func writtenPath(r host.Resource) (string, bool) {
+func declaredPath(r host.Resource) (string, bool) {
 	switch r := r.(type) {
 	case host.File:
 		return r.Path, true
@@ -2317,6 +2320,50 @@ func TestResources_files(t *testing.T) {
 			},
 		)
 	}
+}
+
+func TestResources_filesSymlinks(t *testing.T) {
+	for _, osFamily := range []string{archLinux, debian} {
+		t.Run(
+			osFamily,
+			func(t *testing.T) {
+				h := testHost(osFamily)
+				h.Config.AUR = nil
+				h.Config.Files = []config.FileConfig{
+					{Path: "/etc/resolv.conf", Symlink: "/run/systemd/resolve/stub-resolv.conf"},
+				}
+				rs, err := Resources(h)
+				require.NoError(t, err)
+
+				l, ok := find[host.Symlink](rs, "symlink:/etc/resolv.conf")
+				require.True(t, ok)
+				assert.Equal(
+					t,
+					host.Symlink{
+						Path:    "/etc/resolv.conf",
+						Target:  "/run/systemd/resolve/stub-resolv.conf",
+						Replace: true,
+					},
+					l,
+				)
+				d, ok := find[host.Disowned](rs, "disowned:files")
+				require.True(t, ok)
+				assert.Contains(t, rs, host.SymlinkRecordIn(d.Records, l.Path, l.Target))
+			},
+		)
+	}
+}
+
+func TestResources_symlinkAlsoWrittenByAFeature(t *testing.T) {
+	h := testHost(debian)
+	h.Config.AUR = nil
+	h.Config.Files = []config.FileConfig{
+		{Path: "/etc/localtime", Symlink: "/usr/share/zoneinfo/UTC"},
+	}
+
+	_, err := Resources(h)
+
+	assert.ErrorContains(t, err, "/etc/localtime is written twice")
 }
 
 func TestResources_filesAcceptingRemoteChangesKnowTheirRecord(t *testing.T) {

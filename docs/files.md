@@ -24,6 +24,20 @@ files:
     mode: 0755
 ```
 
+A file with `symlink` instead of `content` or `source` is a symlink to that
+target, replacing any regular file already at the path. It takes no `owner`,
+`group` or `mode`.
+
+```yaml
+# roles/resolved/role.yml
+services:
+  systemd-resolved.service: enabled
+
+files:
+  - path: /etc/resolv.conf
+    symlink: /run/systemd/resolve/stub-resolv.conf
+```
+
 Once nothing declares a file, prune offers to remove it, unless it's been
 changed since it was written.
 

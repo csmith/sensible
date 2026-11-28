@@ -1710,6 +1710,19 @@ files:
 	assert.Equal(t, "{{.Host}}", byPath["/etc/plain"])
 }
 
+func TestHostConfig_symlinkFiles(t *testing.T) {
+	c, err := newTestRepo(
+		t,
+		map[string]string{
+			"hosts.d/hosts.yml":  "alpha:\n  roles:\n    dns:\n",
+			"roles/dns/role.yml": "files:\n  - {path: /etc/resolv.conf, symlink: /run/systemd/resolve/stub-resolv.conf}\n",
+		},
+	).open(t).HostConfig("alpha", "debian")
+	require.NoError(t, err)
+	require.Len(t, c.Files, 1)
+	assert.Equal(t, FileConfig{Path: "/etc/resolv.conf", Symlink: "/run/systemd/resolve/stub-resolv.conf"}, c.Files[0])
+}
+
 func TestHostConfig_blockScalarFiles(t *testing.T) {
 	tests := []struct {
 		indicator string
@@ -1782,7 +1795,15 @@ func TestHostConfig_fileErrors(t *testing.T) {
 		{
 			"neither content nor source",
 			map[string]string{"roles/a/role.yml": "files: [{path: /etc/x}]\n", "roles/b/role.yml": ""},
-			"needs content or source",
+			"needs content, source or symlink",
+		},
+		{
+			"symlink with a mode",
+			map[string]string{
+				"roles/a/role.yml": "files: [{path: /etc/x, symlink: /etc/y, mode: 0755}]\n",
+				"roles/b/role.yml": "",
+			},
+			"a symlink can't have content, source, accept_remote, template, owner, group or mode",
 		},
 		{
 			"source outside the files directory",

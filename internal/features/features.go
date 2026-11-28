@@ -112,14 +112,13 @@ func Resources(h Host) (host.ResourceList, error) {
 					repo.Name,
 				)
 			}
-			// As can files, such as one in files that a feature also writes.
-			file, ok := r.(host.File)
-			if ok && slices.ContainsFunc(out, func(o host.Resource) bool { return o.ID() == r.ID() }) {
-				return nil, fmt.Errorf(
-					"host %s: %s is written twice with different content or settings",
-					h.Name,
-					file.Path,
-				)
+			// As can files and symlinks, such as one in files that a feature
+			// also writes.
+			if p, ok := writtenPath(r); ok && slices.ContainsFunc(
+				out,
+				func(o host.Resource) bool { op, ok := writtenPath(o); return ok && op == p },
+			) {
+				return nil, fmt.Errorf("host %s: %s is written twice with different content or settings", h.Name, p)
 			}
 			// And directories, other than those that only need to exist.
 			dir, ok := r.(host.Dir)
@@ -141,6 +140,16 @@ func Resources(h Host) (host.ResourceList, error) {
 		}
 	}
 	return out, nil
+}
+
+func writtenPath(r host.Resource) (string, bool) {
+	switch r := r.(type) {
+	case host.File:
+		return r.Path, true
+	case host.Symlink:
+		return r.Path, true
+	}
+	return "", false
 }
 
 // SensibleUser is the account hosts are managed through.
@@ -284,6 +293,20 @@ func files(h Host) ([]host.Resource, error) {
 		declared[d.Path] = true
 	}
 	for _, f := range h.Config.Files {
+		// Without an owner or mode, a directory that already exists is left
+		// alone, and a missing one is created like its parents, as root:root
+		// 0755.
+		if !declared[path.Dir(f.Path)] {
+			rs = append(rs, host.Dir{Path: path.Dir(f.Path)})
+		}
+		if f.Symlink != "" {
+			rs = append(
+				rs,
+				host.Symlink{Path: f.Path, Target: f.Symlink, Replace: true},
+				host.SymlinkRecordIn(filesRecords, f.Path, f.Symlink),
+			)
+			continue
+		}
 		file := host.File{
 			Path:    f.Path,
 			Content: f.Data,
@@ -295,12 +318,6 @@ func files(h Host) ([]host.Resource, error) {
 		record := host.WrittenRecordIn(filesRecords, file)
 		if f.AcceptRemote {
 			file.Record = record.Path
-		}
-		// Without an owner or mode, a directory that already exists is left
-		// alone, and a missing one is created like its parents, as root:root
-		// 0755.
-		if !declared[path.Dir(f.Path)] {
-			rs = append(rs, host.Dir{Path: path.Dir(f.Path)})
 		}
 		rs = append(rs, file, record)
 	}
