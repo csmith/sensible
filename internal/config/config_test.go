@@ -731,6 +731,15 @@ func TestOpen(t *testing.T) {
 			"conf/a is listed more than once",
 		},
 		{
+			"stack file listed as a template and not",
+			map[string]string{
+				"roles/web/docker-compose.yml": "",
+				"roles/web/role.yml":           "compose:\n  files: [conf, {path: conf/a, template: true}]\n",
+				"roles/web/conf/a":             "",
+			},
+			"conf/a is listed more than once, as a template and not",
+		},
+		{
 			"stack file without a path",
 			map[string]string{
 				"roles/web/docker-compose.yml": "",

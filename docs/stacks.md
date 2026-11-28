@@ -77,8 +77,12 @@ nothing declares any more are warned about, and prune offers to remove them.
 
 `compose.files` lists files and directories in the role to copy into the
 stack's directory, for the compose file to mount. Each is a path, or a
-mapping with `path`, `owner`, `group` and `mode`; files default to root:docker
-0640. A file ending in `.age` is decrypted and written without the suffix.
+mapping with `path`, `owner`, `group`, `mode` and `template`; files default to
+root:docker 0640. A file ending in `.age` is decrypted and written without the
+suffix. With `template: true`, each file is rendered as a
+[template](files.md#templates), with the same snippets and fields as
+top-level files, so roles can contribute to a file the stack reads. The stack
+is recreated when its rendered content changes.
 
 `compose.env` is written as the stack's `.env`, so the compose file can use
 its variables. Values can be plain or secrets, and can hold the tags above.
@@ -91,6 +95,7 @@ compose:
   files:
     - app.conf
     - {path: certs, owner: app, mode: 0600}
+    - {path: patterns.conf, template: true}
   env:
     APP_VERSION: "1.2"
     SMTP_PASSWORD: !age ...

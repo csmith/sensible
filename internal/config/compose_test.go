@@ -246,6 +246,15 @@ func TestHostConfig_stackErrors(t *testing.T) {
 			map[string]string{"roles/web/role.yml": "compose:\n  env:\n    COMPOSE_PROJECT_NAME: other\n"},
 			"COMPOSE_PROJECT_NAME can't be set",
 		},
+		{
+			"template that doesn't parse",
+			"services: {}\n",
+			map[string]string{
+				"roles/web/role.yml": "compose:\n  files: [{path: a.conf, template: true}]\n",
+				"roles/web/a.conf":   "{{range}}",
+			},
+			"compose.files: template: a.conf:1:",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(
@@ -262,6 +271,30 @@ func TestHostConfig_stackErrors(t *testing.T) {
 			},
 		)
 	}
+}
+
+func TestHostConfig_templatedStackFiles(t *testing.T) {
+	c, err := newTestRepo(
+		t,
+		map[string]string{
+			"hosts.d/hosts.yml": "alpha:\n  roles: {web: , extra: }\n  traits: {gpu: amd}\n" +
+				"  snippets:\n    patterns: [host]\n",
+			"roles/extra/role.yml":         "snippets:\n  patterns: [extra]\n",
+			"roles/web/docker-compose.yml": "services: {}\n",
+			"roles/web/role.yml": "snippets:\n  patterns: [web]\n" +
+				"compose:\n  files: [{path: conf, template: true}, plain.conf]\n",
+			"roles/web/conf/patterns": "# {{.Host}} {{.Traits.gpu}}\n{{range snippets \"patterns\"}}{{.}}\n{{end}}",
+			"roles/web/plain.conf":    "{{.Host}}",
+		},
+	).open(t).HostConfig("alpha", "debian")
+	require.NoError(t, err)
+	require.Len(t, c.Stacks, 1)
+	byPath := map[string]string{}
+	for _, f := range c.Stacks[0].Files {
+		byPath[f.Path] = f.Content
+	}
+	assert.Equal(t, "# alpha amd\nextra\nweb\nhost\n", byPath["conf/patterns"])
+	assert.Equal(t, "{{.Host}}", byPath["plain.conf"])
 }
 
 func TestHostConfig_bindMountsOfStackFiles(t *testing.T) {

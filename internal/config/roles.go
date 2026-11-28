@@ -77,7 +77,8 @@ func (r *Repo) HostConfig(name, osFamily string) (Config, error) {
 	if err := c.reveal(r.keys); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", name, err)
 	}
-	if err := c.renderTemplates(names, r.inventory.Hosts[name].Snippets); err != nil {
+	templater, err := c.renderTemplates(names, r.inventory.Hosts[name].Snippets)
+	if err != nil {
 		return Config{}, fmt.Errorf("%s: %w", name, err)
 	}
 
@@ -86,7 +87,7 @@ func (r *Repo) HostConfig(name, osFamily string) (Config, error) {
 	}
 	// After the certificates, as a stack's !cert tags need to know where
 	// they're written.
-	if err := r.renderStacks(name, expansions, &c); err != nil {
+	if err := r.renderStacks(name, expansions, &c, templater); err != nil {
 		return Config{}, err
 	}
 	if err := c.finishOIDCClients(r.keys); err != nil {
@@ -139,7 +140,7 @@ func (r *Repo) hostname(name, osFamily string, roles map[string]RoleParams) (str
 
 // renderStacks renders the stacks of the host's roles that have one, and
 // the migrations of its parent roles that don't.
-func (r *Repo) renderStacks(name string, expansions map[string]expansion, c *Config) error {
+func (r *Repo) renderStacks(name string, expansions map[string]expansion, c *Config, templater fileTemplater) error {
 	for _, role := range slices.Sorted(maps.Keys(expansions)) {
 		if _, ok := r.stacks[role]; !ok {
 			p, err := r.renderParent(role, expansions[role], c.IssuedCerts)
@@ -149,7 +150,7 @@ func (r *Repo) renderStacks(name string, expansions map[string]expansion, c *Con
 			c.Parents = append(c.Parents, p)
 			continue
 		}
-		s, err := r.renderStack(role, expansions[role], r.inventory.Hosts[name].Generated, c.IssuedCerts)
+		s, err := r.renderStack(role, expansions[role], r.inventory.Hosts[name].Generated, c.IssuedCerts, templater)
 		if err != nil {
 			return fmt.Errorf("%s: role %s: %w", name, role, err)
 		}

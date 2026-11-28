@@ -829,8 +829,9 @@ type templateData struct {
 }
 
 // renderTemplates renders the content of the templated files, with the
-// host's snippets added after the roles'.
-func (c *Config) renderTemplates(host hostNames, hostSnippets map[string][]string) error {
+// host's snippets added after the roles', returning the renderer for the
+// stacks' templated files.
+func (c *Config) renderTemplates(host hostNames, hostSnippets map[string][]string) (fileTemplater, error) {
 	snippets := maps.Clone(c.Snippets)
 	for name, s := range hostSnippets {
 		if snippets == nil {
@@ -839,23 +840,38 @@ func (c *Config) renderTemplates(host hostNames, hostSnippets map[string][]strin
 		snippets[name] = append(slices.Clip(snippets[name]), s...)
 	}
 	c.Snippets = snippets
-	funcs := template.FuncMap{"snippets": func(name string) []string { return snippets[name] }}
-	data := templateData{Host: host.name, Hostname: host.hostname, Traits: host.traits}
+	t := fileTemplater{
+		funcs: template.FuncMap{"snippets": func(name string) []string { return snippets[name] }},
+		data:  templateData{Host: host.name, Hostname: host.hostname, Traits: host.traits},
+	}
 	for i, f := range c.Files {
 		if !f.Template {
 			continue
 		}
-		t, err := template.New(f.Path).Funcs(funcs).Option("missingkey=error").Parse(f.Data)
+		out, err := t.render(f.Path, f.Data)
 		if err != nil {
-			return fmt.Errorf("files: %w", err)
+			return fileTemplater{}, fmt.Errorf("files: %w", err)
 		}
-		var out strings.Builder
-		if err := t.Execute(&out, data); err != nil {
-			return fmt.Errorf("files: %w", err)
-		}
-		c.Files[i].Data = out.String()
+		c.Files[i].Data = out
 	}
-	return nil
+	return t, nil
+}
+
+type fileTemplater struct {
+	funcs template.FuncMap
+	data  templateData
+}
+
+func (t fileTemplater) render(name, text string) (string, error) {
+	tmpl, err := template.New(name).Funcs(t.funcs).Option("missingkey=error").Parse(text)
+	if err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	if err := tmpl.Execute(&out, t.data); err != nil {
+		return "", err
+	}
+	return out.String(), nil
 }
 
 // JobConfig is a command run on a schedule by a systemd timer.

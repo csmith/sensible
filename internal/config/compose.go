@@ -124,7 +124,8 @@ type Volume struct {
 // fileEntry is one of compose.files: a path, or a mapping that also sets
 // its files' ownership and mode.
 type fileEntry struct {
-	Path string `yaml:"path"`
+	Path     string `yaml:"path"`
+	Template bool   `yaml:"template"`
 	Perms
 }
 
@@ -134,8 +135,9 @@ func (e *fileEntry) UnmarshalYAML(ctx context.Context, node ast.Node) error {
 		return nil
 	}
 	var v struct {
-		Path  string `yaml:"path"`
-		Perms `yaml:",inline"`
+		Path     string `yaml:"path"`
+		Template bool   `yaml:"template"`
+		Perms    `yaml:",inline"`
 	}
 	if err := decode(ctx, node, &v); err != nil {
 		return err
@@ -177,6 +179,8 @@ type stackDef struct {
 	// perms are each file's ownership and mode, by its path in files.
 	perms map[string]Perms
 	dirs  map[string]Perms
+	// templates are the paths in files to render as templates.
+	templates map[string]bool
 }
 
 // roleSettings are the keys in a role's role.yml that apply to the role
@@ -264,10 +268,11 @@ var projectName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 func (r *Repo) checkStack(role string, s roleSettings) (map[string]bool, error) {
 	roleFile := r.path("roles", role, "role.yml")
 	def := &stackDef{
-		role:  role,
-		name:  stackName(role),
-		perms: map[string]Perms{},
-		dirs:  map[string]Perms{},
+		role:      role,
+		name:      stackName(role),
+		perms:     map[string]Perms{},
+		dirs:      map[string]Perms{},
+		templates: map[string]bool{},
 	}
 	if !projectName.MatchString(def.name) {
 		return nil, fmt.Errorf(
@@ -301,7 +306,13 @@ func (r *Repo) checkStack(role string, s roleSettings) (map[string]bool, error) 
 			)
 		}
 		covered[top] = true
-		if err := def.addFiles(r.path("roles", role), clean, filePerms(entry.Perms), written); err != nil {
+		if err := def.addFiles(
+			r.path("roles", role),
+			clean,
+			filePerms(entry.Perms),
+			entry.Template,
+			written,
+		); err != nil {
 			return nil, fmt.Errorf("%s: compose.files: %w", roleFile, err)
 		}
 	}
@@ -312,7 +323,7 @@ func (r *Repo) checkStack(role string, s roleSettings) (map[string]bool, error) 
 
 // addFiles adds every file at entry, a path in the role directory dir.
 // written maps where each file added so far is written to its path.
-func (d *stackDef) addFiles(dir, entry string, perms Perms, written map[string]string) error {
+func (d *stackDef) addFiles(dir, entry string, perms Perms, tmpl bool, written map[string]string) error {
 	return filepath.WalkDir(
 		filepath.Join(dir, entry),
 		func(path string, e fs.DirEntry, err error) error {
@@ -330,6 +341,11 @@ func (d *stackDef) addFiles(dir, entry string, perms Perms, written map[string]s
 				d.files = append(d.files, rel)
 			case prev != rel:
 				return fmt.Errorf("%s and %s would both be written as %s", prev, rel, stackPath(rel))
+			case d.templates[rel] != tmpl:
+				return fmt.Errorf("%s is listed more than once, as a template and not", rel)
+			}
+			if tmpl {
+				d.templates[rel] = true
 			}
 			return setPerms(d.perms, rel, perms)
 		},
@@ -410,14 +426,15 @@ func (r *Repo) hostVolumes(roles []string) []Volume {
 	return volumes
 }
 
-// renderStack reads a stack's files, replacing the compose file's tags and
-// decrypting .age files. generated are the host's saved generated values,
+// renderStack reads a stack's files, replacing the compose file's tags,
+// decrypting .age files and rendering templates. generated are the host's saved generated values,
 // by stack.
 func (r *Repo) renderStack(
 	role string,
 	e expansion,
 	generated map[string]map[string]Secret,
 	certs []Cert,
+	templater fileTemplater,
 ) (Stack, error) {
 	def := r.stacks[role]
 	s := Stack{Name: def.name, Dirs: def.dirs}
@@ -468,22 +485,9 @@ func (r *Repo) renderStack(
 	s.CertPaths = c.certPaths
 
 	for _, rel := range def.files {
-		path := r.path("roles", role, rel)
-		b, err := os.ReadFile(path)
+		f, err := r.stackFile(def, rel, templater)
 		if err != nil {
 			return Stack{}, err
-		}
-		f := StackFile{Path: stackPath(rel), Content: string(b), Perms: def.perms[rel]}
-		if f.Path != rel {
-			secret, err := parseArmored(string(b))
-			if err != nil {
-				return Stack{}, fmt.Errorf("%s: %w", path, err)
-			}
-			secret.keys = r.keys
-			if f.Content, err = secret.Reveal(); err != nil {
-				return Stack{}, fmt.Errorf("%s: %w", path, err)
-			}
-			f.Hidden = true
 		}
 		s.Files = append(s.Files, f)
 	}
@@ -491,6 +495,34 @@ func (r *Repo) renderStack(
 		return Stack{}, fmt.Errorf("%s: %w", host.ComposeFile, err)
 	}
 	return s, nil
+}
+
+// stackFile reads one of the stack's compose.files, decrypting it if it's
+// an .age file and rendering it if it's a template.
+func (r *Repo) stackFile(def *stackDef, rel string, templater fileTemplater) (StackFile, error) {
+	path := r.path("roles", def.role, rel)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return StackFile{}, err
+	}
+	f := StackFile{Path: stackPath(rel), Content: string(b), Perms: def.perms[rel]}
+	if f.Path != rel {
+		secret, err := parseArmored(string(b))
+		if err != nil {
+			return StackFile{}, fmt.Errorf("%s: %w", path, err)
+		}
+		secret.keys = r.keys
+		if f.Content, err = secret.Reveal(); err != nil {
+			return StackFile{}, fmt.Errorf("%s: %w", path, err)
+		}
+		f.Hidden = true
+	}
+	if def.templates[rel] {
+		if f.Content, err = templater.render(rel, f.Content); err != nil {
+			return StackFile{}, fmt.Errorf("compose.files: %w", err)
+		}
+	}
+	return f, nil
 }
 
 // renderParent renders the migrations of a parent role without a stack.
