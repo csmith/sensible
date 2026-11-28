@@ -25,6 +25,9 @@ const (
 	stackPlaceholder = "stack"
 	// hostPlaceholder is likewise the name of the host the role is on.
 	hostPlaceholder = "host"
+	// hostnamePlaceholder is the hostname the host's hostname setting gives
+	// it.
+	hostnamePlaceholder = "hostname"
 )
 
 // partialDef is a directory in partials/: parameterised role settings, and
@@ -220,7 +223,7 @@ func (d *partialDef) check(node ast.Node) error {
 	if tag := findTag(node, paramTag); tag != nil {
 		return nodeError(tag, "a partial's files take values from {placeholders}, not !param")
 	}
-	known := []string{stackPlaceholder, hostPlaceholder}
+	known := []string{stackPlaceholder, hostPlaceholder, hostnamePlaceholder}
 	for _, p := range mappingValues(d.params) {
 		known = append(known, keyString(p.Key))
 	}
@@ -329,24 +332,34 @@ func (u partialUse) fillArgs(
 	return m, nil
 }
 
+// hostNames are what {host} and {hostname} stand for on a host.
+type hostNames struct {
+	name, hostname string
+}
+
 // providedPlaceholders are the values a partial's files and a role's
 // arguments to them can use without declaring them. host is nil where the
 // host isn't known, which a fixed filler rejects.
-func providedPlaceholders(role string, host *string) (map[string]ast.Node, error) {
+func providedPlaceholders(role string, host *hostNames) (map[string]ast.Node, error) {
 	stack, err := flowNode(stackName(role))
 	if err != nil {
 		return nil, err
 	}
 	values := map[string]ast.Node{stackPlaceholder: stack}
-	if host == nil {
-		// As any role parameter, which differs between hosts.
-		f, err := parser.ParseBytes([]byte(paramTag+" "+hostPlaceholder), 0)
-		if err != nil {
+	for placeholder, value := range map[string]func(hostNames) string{
+		hostPlaceholder:     func(h hostNames) string { return h.name },
+		hostnamePlaceholder: func(h hostNames) string { return h.hostname },
+	} {
+		if host == nil {
+			// As any role parameter, which differs between hosts.
+			f, err := parser.ParseBytes([]byte(paramTag+" "+placeholder), 0)
+			if err != nil {
+				return nil, err
+			}
+			values[placeholder] = f.Docs[0].Body
+		} else if values[placeholder], err = flowNode(value(*host)); err != nil {
 			return nil, err
 		}
-		values[hostPlaceholder] = f.Docs[0].Body
-	} else if values[hostPlaceholder], err = flowNode(*host); err != nil {
-		return nil, err
 	}
 	return values, nil
 }
@@ -397,7 +410,11 @@ func (r *Repo) checkPartials(role string, refs []partialRef) error {
 		if _, perr := resolveParams(def.params, RoleParams{node: ref.args}); perr != nil {
 			return fmt.Errorf("%s: partial %s: %w", roleFile, ref.name, perr)
 		}
-		if err := checkPlaceholders(ref.args, []string{stackPlaceholder, hostPlaceholder}); err != nil {
+		if err := checkPlaceholders(ref.args, []string{
+			stackPlaceholder,
+			hostPlaceholder,
+			hostnamePlaceholder,
+		}); err != nil {
 			return fmt.Errorf("%s: partial %s: %w", roleFile, ref.name, err)
 		}
 		r.addPartial(role, partialUse{def: def, args: ref.args, parent: -1, source: "partial " + def.name})
@@ -435,7 +452,7 @@ func (r *Repo) partialVolumes(role string, volumes map[string]Perms) (map[string
 			return nil, fmt.Errorf("%s: %s: %s: %w", r.path("roles", role, "role.yml"), use.source, r.path(file), err)
 		}
 		all[i], _ = resolveParams(use.def.params, RoleParams{node: args})
-		maps.Copy(all[i], provided)
+		addProvided(all[i], provided, use.def.params)
 
 		node, err := r.readLayer(file, false)
 		if err != nil {
@@ -493,7 +510,8 @@ func partialVhostTags(use partialUse) []*ast.TagNode {
 // values of each partial's placeholders, and what set each setting, for
 // the role's own settings to be checked against.
 func (r *Repo) expandPartials(
-	host, role string,
+	host hostNames,
+	role string,
 	roleValues map[string]ast.Node,
 ) (ast.Node, []map[string]ast.Node, map[string]setBy, error) {
 	uses := r.rolePartials[role]
@@ -554,8 +572,23 @@ func (r *Repo) partialValues(
 	if perr != nil {
 		return nil, perr
 	}
-	maps.Copy(values, provided)
+	addProvided(values, provided, use.def.params)
 	return values, nil
+}
+
+// addProvided adds the provided placeholders to the values of a partial
+// with the params. A parameter named hostname is the partial's own, in
+// place of the host's, even when it's left unset.
+func addProvided(values, provided map[string]ast.Node, params ast.Node) {
+	own := slices.ContainsFunc(
+		mappingValues(params),
+		func(p *ast.MappingValueNode) bool { return keyString(p.Key) == hostnamePlaceholder },
+	)
+	for name, v := range provided {
+		if name != hostnamePlaceholder || !own {
+			values[name] = v
+		}
+	}
 }
 
 // partialSettings are the settings a partial's partial.yml gives a host.

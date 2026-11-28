@@ -31,7 +31,7 @@ replaced:
   [Certificates](certificates.md).
 - `!vhost example.com` is a domain name the host serves. See [DNS](dns.md).
 
-`{host}` and `{stack}` work too, as in the rest of the role.
+`{host}`, `{hostname}` and `{stack}` work too, as in the rest of the role.
 
 ```yaml
 # roles/app/docker-compose.yml

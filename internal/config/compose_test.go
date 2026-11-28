@@ -1056,7 +1056,7 @@ func TestOpen_hostPlaceholderInFixedSettings(t *testing.T) {
 				"roles/web/docker-compose.yml": "services: {}\n",
 			},
 		).tryOpen()
-		assert.ErrorContains(t, err, "{host} is the host's name, which differs between hosts, but ")
+		assert.ErrorContains(t, err, "{host} differs between hosts, but ")
 	}
 }
 
@@ -1699,4 +1699,87 @@ func TestSaveOIDCAPI_recordsAPIsForTheHost(t *testing.T) {
 
 	require.NoError(t, r.DropOIDCAPI("alpha", "https://b.example.net"))
 	assert.Equal(t, Set{"https://a.example.net"}, apis())
+}
+
+func TestHostConfig_hostnamePlaceholder(t *testing.T) {
+	r := newTestRepo(
+		t,
+		map[string]string{
+			"hosts.d/hosts.yml": "alpha:\n  roles: {base: {fqdn: alpha.example.com}, web:}\n" +
+				"beta:\n  roles: {base:, web:}\n" +
+				"gamma:\n  roles: {web:}\n",
+			"roles/base/role.yml": "params:\n  fqdn: ~\nhostname:\n  name: !param fqdn\n",
+			"roles/web/role.yml": "partials:\n" +
+				"  - {partial: label, label: \"{hostname}\"}\n" +
+				"  - {partial: own, hostname: app}\n" +
+				"compose:\n  env:\n    HOSTNAME: \"{hostname}\"\n",
+			"roles/web/docker-compose.yml": "services:\n  app:\n    environment:\n" +
+				"      NAME: \"{hostname}\"\n      LITERAL: \"{{hostname}}\"\n",
+			"partials/label/partial.yml":        "params:\n  label: ~\n",
+			"partials/label/docker-compose.yml": "services:\n  app:\n    labels: {host: \"{label}\", direct: \"{hostname}\"}\n",
+			"partials/own/partial.yml":          "params:\n  hostname: ~\n",
+			"partials/own/docker-compose.yml":   "services:\n  proxy:\n    environment: {TS_HOSTNAME: \"{hostname}\"}\n",
+		},
+	).open(t)
+	for host, want := range map[string]string{
+		"alpha": "alpha.example.com",
+		"beta":  "beta",
+		"gamma": "gamma",
+	} {
+		c, err := r.HostConfig(host, "debian")
+		require.NoError(t, err, host)
+		var compose struct {
+			Services map[string]struct {
+				Environment map[string]string `yaml:"environment"`
+				Labels      map[string]string `yaml:"labels"`
+			} `yaml:"services"`
+		}
+		require.NoError(t, yaml.Unmarshal([]byte(stackFile(t, c.Stacks[0], "docker-compose.yml").Content), &compose))
+		app := compose.Services["app"]
+		assert.Equal(t, want, app.Environment["NAME"], host)
+		assert.Equal(t, "{hostname}", app.Environment["LITERAL"], host)
+		assert.Equal(t, want, app.Labels["host"], host)
+		assert.Equal(t, want, app.Labels["direct"], host)
+		assert.Equal(t, "app", compose.Services["proxy"].Environment["TS_HOSTNAME"], "a partial's own parameter")
+		assert.Equal(t, "HOSTNAME='"+want+"'\n", stackFile(t, c.Stacks[0], ".env").Content, host)
+	}
+}
+
+func TestHostConfig_hostnamePlaceholderErrors(t *testing.T) {
+	tests := map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"in its own setting": {
+			map[string]string{"roles/base/role.yml": "hostname:\n  name: \"x.{hostname}\"\n"},
+			"hostname.name can't use {hostname}",
+		},
+		"in a vhost": {
+			map[string]string{
+				"roles/base/role.yml":           "",
+				"roles/base/docker-compose.yml": "services:\n  a:\n    labels: {v: !vhost \"{hostname}.example.com\"}\n",
+			},
+			"a !vhost can't use {hostname}",
+		},
+		"in a fixed setting": {
+			map[string]string{
+				"roles/base/role.yml":           "compose:\n  files: [\"{hostname}.conf\"]\n",
+				"roles/base/docker-compose.yml": "services: {}\n",
+			},
+			"{hostname} differs between hosts, but compose.files can't",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(
+			name,
+			func(t *testing.T) {
+				tt.files["hosts.d/hosts.yml"] = "alpha:\n  roles: {base:}\n"
+				repo, err := newTestRepo(t, tt.files).tryOpen()
+				if err == nil {
+					_, err = repo.HostConfig("alpha", "debian")
+				}
+				assert.ErrorContains(t, err, tt.want)
+			},
+		)
+	}
 }

@@ -30,6 +30,11 @@ func (r *Repo) HostConfig(name, osFamily string) (Config, error) {
 	}
 
 	roles := r.hostRoles(name)
+	hostname, err := r.hostname(name, osFamily, roles)
+	if err != nil {
+		return Config{}, err
+	}
+	names := hostNames{name: name, hostname: hostname}
 	var merged ast.Node
 	expansions := map[string]expansion{}
 	set := map[string]setBy{}
@@ -37,7 +42,7 @@ func (r *Repo) HostConfig(name, osFamily string) (Config, error) {
 	dirs := map[string]Perms{}
 	secretRoles := map[string]string{}
 	for _, role := range slices.Sorted(maps.Keys(roles)) {
-		e, err := r.expandRole(name, role, osFamily, roles[role])
+		e, err := r.expandRole(names, role, osFamily, roles[role])
 		if err != nil {
 			return Config{}, fmt.Errorf("%s: role %s: %w", name, role, err)
 		}
@@ -73,7 +78,6 @@ func (r *Repo) HostConfig(name, osFamily string) (Config, error) {
 		return Config{}, fmt.Errorf("%s: %w", name, err)
 	}
 
-	var err error
 	if c.IssuedCerts, err = r.hostCerts(name, c.Certs); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", name, err)
 	}
@@ -91,6 +95,38 @@ func (r *Repo) HostConfig(name, osFamily string) (Config, error) {
 	slices.SortFunc(c.Stacks, func(a, b Stack) int { return strings.Compare(a.Name, b.Name) })
 	c.Volumes = r.hostVolumes(slices.Collect(maps.Keys(roles)))
 	return c, nil
+}
+
+// hostname is the hostname the host's hostname setting gives it, which
+// defaults to its name in hosts.d. As the setting may come from the host's
+// roles' parameters, they're expanded to find it, with {hostname} left as
+// written.
+func (r *Repo) hostname(name, osFamily string, roles map[string]RoleParams) (string, error) {
+	const unknown = "{" + hostnamePlaceholder + "}"
+	var merged ast.Node
+	for _, role := range slices.Sorted(maps.Keys(roles)) {
+		e, err := r.expandRole(hostNames{name: name, hostname: unknown}, role, osFamily, roles[role])
+		if err != nil {
+			return "", fmt.Errorf("%s: role %s: %w", name, role, err)
+		}
+		merged = merge(merged, e.node)
+	}
+	var c HostnameConfig
+	for _, v := range mappingValues(merged) {
+		if keyString(v.Key) != "hostname" || isNull(v.Value) {
+			continue
+		}
+		if err := decode(r.keys.context(), v.Value, &c); err != nil {
+			return "", fmt.Errorf("%s: hostname: %w", name, err)
+		}
+	}
+	if strings.Contains(c.Name, unknown) {
+		return "", fmt.Errorf("%s: hostname.name can't use %s, which stands for it", name, unknown)
+	}
+	if c.Name == "" {
+		return name, nil
+	}
+	return c.Name, nil
 }
 
 // renderStacks renders the stacks of the host's roles that have one, and
@@ -171,7 +207,7 @@ type expansion struct {
 	oidcSecrets map[string]*ast.TagNode
 }
 
-func (r *Repo) expandRole(host, role, osFamily string, params RoleParams) (expansion, error) {
+func (r *Repo) expandRole(host hostNames, role, osFamily string, params RoleParams) (expansion, error) {
 	files := []string{filepath.Join("roles", role, "role.yml")}
 	if osFamily != "" {
 		files = append(files, filepath.Join("roles", role, "role."+osFamily+".yml"))
@@ -205,7 +241,7 @@ func (r *Repo) expandRole(host, role, osFamily string, params RoleParams) (expan
 
 	values, perr := resolveParams(declared, params)
 	if perr != nil {
-		return expansion{}, fmt.Errorf("%s: %w", r.sources[joinPath(host, "roles", role, perr.key)].source, perr)
+		return expansion{}, fmt.Errorf("%s: %w", r.sources[joinPath(host.name, "roles", role, perr.key)].source, perr)
 	}
 
 	merged, partials, set, err := r.expandPartials(host, role, values)
@@ -680,14 +716,20 @@ func substitute(node ast.Node, values map[string]ast.Node) (ast.Node, error) {
 // braces in them are left as written, so a doubled placeholder, such as
 // {{host}}, stands for the placeholder itself.
 var rolePlaceholder = regexp.MustCompile(
-	fmt.Sprintf(`\{\{(%[1]s|%[2]s)\}\}|\{(%[1]s|%[2]s)\}`, hostPlaceholder, stackPlaceholder),
+	fmt.Sprintf(
+		`\{\{(%[1]s|%[2]s|%[3]s)\}\}|\{(%[1]s|%[2]s|%[3]s)\}`,
+		hostPlaceholder,
+		hostnamePlaceholder,
+		stackPlaceholder,
+	),
 )
 
 // roleFiller replaces the placeholders in a role's own files.
 type roleFiller struct {
-	host, stack string
+	host  hostNames
+	stack string
 	// fixed is what's being filled if it must be the same on every host,
-	// which rejects {host}.
+	// which rejects {host} and {hostname}.
 	fixed string
 }
 
@@ -761,22 +803,17 @@ func (f roleFiller) interpolate(at ast.Node, s string) (string, error) {
 			if strings.HasPrefix(m, "{{") {
 				return m[1 : len(m)-1]
 			}
-			switch m[1 : len(m)-1] {
-			case stackPlaceholder:
+			name := m[1 : len(m)-1]
+			if name == stackPlaceholder {
 				return f.stack
-			default:
-				if f.fixed != "" && err == nil {
-					err = nodeError(
-						at,
-						fmt.Sprintf(
-							"{%s} is the host's name, which differs between hosts, but %s can't",
-							hostPlaceholder,
-							f.fixed,
-						),
-					)
-				}
-				return f.host
 			}
+			if f.fixed != "" && err == nil {
+				err = nodeError(at, fmt.Sprintf("{%s} differs between hosts, but %s can't", name, f.fixed))
+			}
+			if name == hostnamePlaceholder {
+				return f.host.hostname
+			}
+			return f.host.name
 		},
 	)
 	return out, err
@@ -1002,7 +1039,10 @@ func (r *Repo) hostRoleVhosts(host, role string, params RoleParams) ([]string, e
 		vhosts = append(vhosts, use.def.vhosts...)
 		tags = append(tags, partialVhostTags(use)...)
 	}
-	placeholders := roleFiller{host: host, stack: stackName(role)}
+	placeholders := roleFiller{
+		host:  hostNames{name: host},
+		stack: stackName(role),
+	}
 	for _, tag := range tags {
 		names, err := r.hostVhostNames(placeholders, tag)
 		if err != nil {
@@ -1021,6 +1061,13 @@ func (r *Repo) hostVhostNames(placeholders roleFiller, tag *ast.TagNode) ([]stri
 		return vhostNames(tag)
 	}
 	text, err := vhostText(tag)
+	if err == nil && slices.ContainsFunc(
+		rolePlaceholder.FindAllStringSubmatch(text, -1),
+		func(m []string) bool { return m[2] == hostnamePlaceholder },
+	) {
+		// Vhosts are mapped before hosts' settings are known.
+		err = nodeError(tag, "a !vhost can't use {"+hostnamePlaceholder+"}")
+	}
 	if err == nil {
 		text, err = placeholders.interpolate(tag, text)
 	}

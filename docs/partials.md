@@ -14,8 +14,9 @@ partials/<name>/files/               Sources for the partial's files (optional)
 
 `partial.yml` declares parameters under `params`, with defaults, and uses them
 as `{placeholders}` anywhere in the partial's files, keys included. `~` is a
-parameter without a default. `{host}` and `{stack}` are always available, and
-`{{` and `}}` stand for single braces.
+parameter without a default. `{host}`, `{hostname}` and `{stack}` are always
+available, though a partial with its own `hostname` parameter gets that
+instead, and `{{` and `}}` stand for single braces.
 
 ```yaml
 # partials/postgres/partial.yml
@@ -62,7 +63,8 @@ can't hold a placeholder. Pass the `!vhost` as an argument instead.
 
 A role lists the partials it includes, with their arguments, under
 `partials`. Arguments can be plain values, `!param` values, or tags such as
-`!generated`, `!volume` and `!vhost`, and can use `{host}` and `{stack}`.
+`!generated`, `!volume` and `!vhost`, and can use `{host}`, `{hostname}` and
+`{stack}`.
 
 ```yaml
 # roles/web/role.yml
@@ -111,4 +113,4 @@ partials:
 ```
 
 The arguments to a partial's `compose.volumes` must be the same on every
-host, so they can't come from role parameters or use `{host}`.
+host, so they can't come from role parameters or use `{host}` or `{hostname}`.

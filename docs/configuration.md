@@ -159,8 +159,11 @@ mount the parent's volumes. See [Compose stacks](stacks.md).
 
 ### Placeholders
 
-A role's own files can use `{host}`, the host's name in `hosts.d`, and
-`{stack}`, the role's stack name, e.g. `TASK_QUEUE: queue-{host}`. Write
+A role's own files can use `{host}`, the host's name in `hosts.d`,
+`{hostname}`, the hostname its [`hostname`](system.md) setting gives it, and
+`{stack}`, the role's stack name, e.g. `TASK_QUEUE: queue-{host}`. Renaming a
+host, or changing its hostname, changes every file that uses them, so what
+uses them is deployed again. A `!vhost` can't use `{hostname}`. Write
 `{{host}}` for the text itself. Quote a value that's only a placeholder, or
 YAML reads it as a mapping.
 
