@@ -2477,6 +2477,27 @@ func TestResources_services(t *testing.T) {
 	}
 }
 
+func TestResources_userServices(t *testing.T) {
+	h := testHost(archLinux)
+	h.Config.AUR = nil
+	h.Config.UserServices = map[string]map[string]config.ServiceState{
+		"alice": {"bp-sync.service": config.ServiceEnabled, "tracker.service": config.ServiceMasked},
+		"bob":   {"bp-sync.service": config.ServiceDisabled},
+	}
+	rs, err := Resources(h)
+	require.NoError(t, err)
+
+	for _, want := range []host.UserService{
+		{User: "alice", Name: "bp-sync.service", Enabled: true},
+		{User: "alice", Name: "tracker.service", Masked: true},
+		{User: "bob", Name: "bp-sync.service"},
+	} {
+		got, ok := find[host.UserService](rs, want.ID())
+		require.True(t, ok, want.ID())
+		assert.Equal(t, want, got)
+	}
+}
+
 func TestResources_serviceAlsoRunByAFeature(t *testing.T) {
 	h := testHost(debian)
 	h.Config.AUR = nil

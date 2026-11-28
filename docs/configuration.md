@@ -76,7 +76,7 @@ Each module is documented on its own page:
 - [Software](software.md): `packages`, `apt_repos`, `pacman_repos`, `aur`,
   `docker` and `tailscale`
 - [System](system.md): `hostname`, `timezone`, `locale`, `ntp`, `quiet_login`,
-  `vim`, `services`, `jobs`, `firewall` and `remove`
+  `vim`, `services`, `user_services`, `jobs`, `firewall` and `remove`
 - [Files](files.md): `files`, `directories` and `leftovers`
 - [Compose stacks](stacks.md): the role's `docker-compose.yml`, `compose` and
   `migrations`

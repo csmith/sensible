@@ -64,11 +64,15 @@ type unitState struct {
 	triggers []string
 }
 
-// actions are the systemctl commands that take the unit from st to the
-// wanted state, in order.
 func (r Service) actions(st unitState) []string {
+	return unitActions(st, r.Enabled, r.Masked)
+}
+
+// unitActions are the systemctl commands that take a unit from st to the
+// wanted state, in order.
+func unitActions(st unitState, enabled, masked bool) []string {
 	var actions []string
-	if r.Masked {
+	if masked {
 		if !st.masked {
 			actions = append(actions, "mask")
 		}
@@ -80,11 +84,11 @@ func (r Service) actions(st unitState) []string {
 	if st.masked {
 		actions = append(actions, "unmask")
 	}
-	if st.enabled != r.Enabled {
-		actions = append(actions, map[bool]string{true: "enable", false: "disable"}[r.Enabled])
+	if st.enabled != enabled {
+		actions = append(actions, map[bool]string{true: "enable", false: "disable"}[enabled])
 	}
-	if st.running != r.Enabled && !(r.Enabled && st.skipped) {
-		actions = append(actions, map[bool]string{true: "start", false: "stop"}[r.Enabled])
+	if st.running != enabled && !(enabled && st.skipped) {
+		actions = append(actions, map[bool]string{true: "start", false: "stop"}[enabled])
 	}
 	return actions
 }
@@ -152,6 +156,213 @@ func (r ServiceAction) Apply(ctx context.Context, sys Sys) error {
 	}
 	_, err := runOK(ctx, sys, argv("systemctl", action, r.Name))
 	return err
+}
+
+func (r UserService) Check(ctx context.Context, sys Sys) (Change, error) {
+	st, err := r.state(ctx, sys)
+	if err != nil {
+		return Change{}, err
+	}
+	var diff strings.Builder
+	for _, link := range st.broken {
+		diff.WriteString("remove broken link " + link + "\n")
+	}
+	for _, action := range r.actions(st) {
+		diff.WriteString(action + "\n")
+	}
+	return Change{InSync: diff.Len() == 0, Diff: diff.String()}, nil
+}
+
+// Apply removes broken links and unmasks the unit before anything else, and
+// checks its state again afterwards, as either can change it. Unit files are
+// changed offline, so it works whether or not the user's manager is running,
+// which is then reloaded to see the changes.
+func (r UserService) Apply(ctx context.Context, sys Sys) error {
+	st, err := r.state(ctx, sys)
+	if err != nil {
+		return err
+	}
+	changed := len(st.broken) > 0
+	for _, link := range st.broken {
+		if err := sys.RemoveAll(link); err != nil {
+			return err
+		}
+	}
+	if st.masked && !r.Masked {
+		if _, err := runOK(ctx, sys, r.offline("unmask", r.Name)); err != nil {
+			return err
+		}
+		changed = true
+	}
+	if changed {
+		if st, err = r.state(ctx, sys); err != nil {
+			return err
+		}
+	}
+	reloaded := false
+	for _, action := range r.actions(st) {
+		var cmd Cmd
+		switch action {
+		case "start", "stop":
+			if changed && !reloaded {
+				if _, err := runOK(ctx, sys, r.online(st, "daemon-reload")); err != nil {
+					return err
+				}
+				reloaded = true
+			}
+			args := []string{action}
+			if action == "stop" {
+				args = append(args, st.triggers...)
+			}
+			cmd = r.online(st, append(args, r.Name)...)
+		default:
+			cmd = r.offline(action, r.Name)
+			changed = true
+		}
+		if _, err := runOK(ctx, sys, cmd); err != nil {
+			return err
+		}
+	}
+	if changed && !reloaded && st.manager {
+		_, err = runOK(ctx, sys, r.online(st, "daemon-reload"))
+	}
+	return err
+}
+
+type userUnitState struct {
+	unitState
+	user UserInfo
+	// manager is set when the user's systemd manager is running, so units
+	// can be started and stopped.
+	manager bool
+	// broken are the user's enable links for the unit that point at files
+	// that no longer exist.
+	broken []string
+}
+
+func (r UserService) actions(st userUnitState) []string {
+	actions := unitActions(st.unitState, r.Enabled, r.Masked)
+	if !st.manager {
+		// Units start with the user's next session.
+		actions = slices.DeleteFunc(actions, func(a string) bool { return a == "start" || a == "stop" })
+	}
+	return actions
+}
+
+func (r UserService) state(ctx context.Context, sys Sys) (userUnitState, error) {
+	u, err := sys.LookupUser(r.User)
+	if errors.Is(err, fs.ErrNotExist) {
+		return userUnitState{}, fmt.Errorf("user %s doesn't exist yet: %w", r.User, ErrNotYetCheckable)
+	}
+	if err != nil {
+		return userUnitState{}, err
+	}
+	st := userUnitState{user: u}
+	if st.broken, err = r.brokenLinks(ctx, sys, u); err != nil {
+		return userUnitState{}, err
+	}
+	res, err := sys.Run(ctx, r.offline("is-enabled", r.Name))
+	if err != nil {
+		return userUnitState{}, err
+	}
+	switch strings.TrimSpace(res.Stdout) {
+	case "masked":
+		st.masked = true
+	case "not-found":
+		// A broken link to the unit can hide the unit file it should use.
+		if !r.Masked && len(st.broken) == 0 {
+			return userUnitState{}, fmt.Errorf("user unit %s doesn't exist yet: %w", r.Name, ErrNotYetCheckable)
+		}
+	default:
+		// Broken links count as enabled.
+		st.enabled = res.Code == 0 && len(st.broken) == 0
+	}
+
+	res, err = sys.Run(ctx, argv("systemctl", "is-active", "--quiet", fmt.Sprintf("user@%d.service", u.UID)))
+	if err != nil {
+		return userUnitState{}, err
+	}
+	st.manager = res.Code == 0
+	if !st.manager {
+		return st, nil
+	}
+	res, err = runOK(
+		ctx,
+		sys,
+		r.online(st, "show", "--property=ActiveState,ConditionResult,ConditionTimestampMonotonic,TriggeredBy", r.Name),
+	)
+	if err != nil {
+		return userUnitState{}, err
+	}
+	props := map[string]string{}
+	for line := range strings.Lines(res.Stdout) {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			props[k] = v
+		}
+	}
+	st.running = isRunning(props["ActiveState"])
+	st.skipped = props["ActiveState"] == "inactive" &&
+		props["ConditionResult"] == "no" &&
+		props["ConditionTimestampMonotonic"] != "0"
+	st.triggers = strings.Fields(props["TriggeredBy"])
+	return st, nil
+}
+
+// brokenLinks finds links for the unit in the user's own unit directory, and
+// in the directories that enable it for others, whose targets are gone.
+func (r UserService) brokenLinks(ctx context.Context, sys Sys, u UserInfo) ([]string, error) {
+	dir := u.Home + "/.config/systemd/user"
+	links := []string{dir + "/" + r.Name}
+	for _, kind := range []string{"wants", "requires", "upholds"} {
+		matches, err := sys.Glob(dir + "/*." + kind + "/" + r.Name)
+		if err != nil {
+			return nil, err
+		}
+		links = append(links, matches...)
+	}
+	var broken []string
+	for _, link := range links {
+		info, err := sys.Lstat(link)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsSymlink() {
+			continue
+		}
+		// As the user, as the agent won't follow links they could change.
+		res, err := sys.Run(ctx, Cmd{
+			Argv: []string{"test", "-e", link},
+			User: r.User,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if res.Code != 0 {
+			broken = append(broken, link)
+		}
+	}
+	return broken, nil
+}
+
+// offline runs systemctl on the user's unit files directly, without their
+// manager, which may not be running.
+func (r UserService) offline(args ...string) Cmd {
+	return Cmd{
+		Argv: append([]string{"systemctl", "--user", "--root=/"}, args...),
+		User: r.User,
+	}
+}
+
+// online runs systemctl against the user's running manager.
+func (r UserService) online(st userUnitState, args ...string) Cmd {
+	return Cmd{
+		Argv: append([]string{"systemctl", "--user"}, args...),
+		User: r.User,
+		Env:  map[string]string{"XDG_RUNTIME_DIR": fmt.Sprintf("/run/user/%d", st.user.UID)},
+	}
 }
 
 // UnitsDir is where the system's own unit files go.

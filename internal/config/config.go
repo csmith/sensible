@@ -194,8 +194,10 @@ type Config struct {
 	Directories []DirectoryConfig       `yaml:"directories"`
 	Files       []FileConfig            `yaml:"files"`
 	Services    map[string]ServiceState `yaml:"services"`
-	Xfconf      []XfconfConfig          `yaml:"xfconf"`
-	Leftovers   *LeftoversConfig        `yaml:"leftovers"`
+	// UserServices are users' systemd user units, by user.
+	UserServices map[string]map[string]ServiceState `yaml:"user_services"`
+	Xfconf       []XfconfConfig                     `yaml:"xfconf"`
+	Leftovers    *LeftoversConfig                   `yaml:"leftovers"`
 	// OIDCClients are the OIDC provider's clients, by client ID. They're set
 	// up from the controller, not on the host.
 	OIDCClients map[string]OIDCClientConfig `yaml:"oidc_clients"`

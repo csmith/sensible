@@ -60,6 +60,22 @@ services:
   smartd.service: masked
 ```
 
+`user_services` does the same for users' systemd user units, such as those
+packages install in `/usr/lib/systemd/user`, with the same states. An
+`enabled` unit is enabled even while its user isn't logged in, so it starts
+with their next session, and is started straight away if their user manager
+is running. Links that enable a unit but point at a unit file that no longer
+exists, such as one left by a hand install, are removed first, as systemd
+would still count the unit as enabled. Removing a unit from `user_services` leaves it as it is.
+
+```yaml
+# roles/desktop/role.yml
+user_services:
+  chris:
+    bp-sync.service: enabled
+    tracker-miner-fs-3.service: masked
+```
+
 ## Jobs
 
 `jobs` runs commands on a schedule, each from a systemd timer. `command` is

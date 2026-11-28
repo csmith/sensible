@@ -76,6 +76,8 @@ func Resources(h Host) (host.ResourceList, error) {
 		xfconf,
 		// After the packages that install units.
 		services,
+		// After the packages and accounts they're for.
+		userServices,
 		// After stacks, backups and files, as jobs may use them.
 		jobs,
 		// After everything that declares accounts.
@@ -318,6 +320,26 @@ func services(h Host) ([]host.Resource, error) {
 				Masked:  state == config.ServiceMasked,
 			},
 		)
+	}
+	return rs, nil
+}
+
+// userServices puts users' user units in the state roles give.
+func userServices(h Host) ([]host.Resource, error) {
+	var rs []host.Resource
+	for _, user := range slices.Sorted(maps.Keys(h.Config.UserServices)) {
+		units := h.Config.UserServices[user]
+		for _, name := range slices.Sorted(maps.Keys(units)) {
+			rs = append(
+				rs,
+				host.UserService{
+					User:    user,
+					Name:    name,
+					Enabled: units[name] == config.ServiceEnabled,
+					Masked:  units[name] == config.ServiceMasked,
+				},
+			)
+		}
 	}
 	return rs, nil
 }

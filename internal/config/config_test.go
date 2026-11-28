@@ -1773,6 +1773,29 @@ func TestHostConfig_services(t *testing.T) {
 	)
 }
 
+func TestHostConfig_userServices(t *testing.T) {
+	files := map[string]string{
+		"hosts.d/hosts.yml": "alpha:\n  roles: {a: , b: }\n",
+		"roles/a/role.yml":  "user_services:\n  chris:\n    bp-sync.service: enabled\n",
+		"roles/b/role.yml": "user_services:\n  chris:\n    ratd-agent.service: enabled\n" +
+			"  alice:\n    bp-sync.service: masked\n",
+	}
+	c, err := newTestRepo(t, files).open(t).HostConfig("alpha", "debian")
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		map[string]map[string]ServiceState{
+			"chris": {"bp-sync.service": ServiceEnabled, "ratd-agent.service": ServiceEnabled},
+			"alice": {"bp-sync.service": ServiceMasked},
+		},
+		c.UserServices,
+	)
+
+	files["roles/b/role.yml"] = "user_services:\n  chris:\n    bp-sync.service: disabled\n"
+	_, err = newTestRepo(t, files).open(t).HostConfig("alpha", "debian")
+	assert.ErrorContains(t, err, "role a and role b set user_services.chris.bp-sync.service differently")
+}
+
 func TestHostConfig_serviceErrors(t *testing.T) {
 	tests := []struct {
 		name string

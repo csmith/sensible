@@ -172,6 +172,211 @@ func TestServiceAction_ReloadStartsStoppedUnit(t *testing.T) {
 	}
 }
 
+// userShow is how UserService reads a running unit's state, less its name.
+const userShow = "systemctl --user show " +
+	"--property=ActiveState,ConditionResult,ConditionTimestampMonotonic,TriggeredBy "
+
+// userUnitSys scripts alice's bp-sync.service, which is-enabled reports in
+// the given state, and whose manager is running if show isn't empty.
+func userUnitSys(t *testing.T, isEnabled string, show string) *testSys {
+	sys := newTestSys(t)
+	code := 1
+	if isEnabled == "enabled" {
+		code = 0
+	}
+	sys.on("systemctl --user --root=/ is-enabled bp-sync.service", isEnabled+"\n", code)
+	manager := 3
+	if show != "" {
+		manager = 0
+		sys.on(userShow+"bp-sync.service", show, 0)
+	}
+	sys.on(fmt.Sprintf("systemctl is-active --quiet user@%d.service", os.Getuid()), "", manager)
+	return sys
+}
+
+func TestUserService(t *testing.T) {
+	tests := []struct {
+		name      string
+		isEnabled string
+		show      string
+		resource  UserService
+		wantDiff  string
+		wantApply []string
+	}{
+		{
+			name:      "enabled while logged out",
+			isEnabled: "enabled",
+			resource:  UserService{User: "alice", Name: "bp-sync.service", Enabled: true},
+		},
+		{
+			name:      "enable while logged out",
+			isEnabled: "disabled",
+			resource:  UserService{User: "alice", Name: "bp-sync.service", Enabled: true},
+			wantDiff:  "enable\n",
+			wantApply: []string{"systemctl --user --root=/ enable bp-sync.service"},
+		},
+		{
+			name:      "disable while logged out",
+			isEnabled: "enabled",
+			resource:  UserService{User: "alice", Name: "bp-sync.service"},
+			wantDiff:  "disable\n",
+			wantApply: []string{"systemctl --user --root=/ disable bp-sync.service"},
+		},
+		{
+			name:      "enable and start while logged in",
+			isEnabled: "disabled",
+			show:      "ActiveState=inactive\n",
+			resource:  UserService{User: "alice", Name: "bp-sync.service", Enabled: true},
+			wantDiff:  "enable\nstart\n",
+			wantApply: []string{
+				"systemctl --user --root=/ enable bp-sync.service",
+				"systemctl --user daemon-reload",
+				"systemctl --user start bp-sync.service",
+			},
+		},
+		{
+			name:      "start an enabled unit",
+			isEnabled: "enabled",
+			show:      "ActiveState=inactive\n",
+			resource:  UserService{User: "alice", Name: "bp-sync.service", Enabled: true},
+			wantDiff:  "start\n",
+			wantApply: []string{"systemctl --user start bp-sync.service"},
+		},
+		{
+			name:      "mask a running unit",
+			isEnabled: "enabled",
+			show:      "ActiveState=active\nTriggeredBy=bp-sync.timer\n",
+			resource:  UserService{User: "alice", Name: "bp-sync.service", Masked: true},
+			wantDiff:  "mask\nstop\n",
+			wantApply: []string{
+				"systemctl --user --root=/ mask bp-sync.service",
+				"systemctl --user daemon-reload",
+				"systemctl --user stop bp-sync.timer bp-sync.service",
+			},
+		},
+		{
+			name:      "mask a unit that isn't installed",
+			isEnabled: "not-found",
+			resource:  UserService{User: "alice", Name: "bp-sync.service", Masked: true},
+			wantDiff:  "mask\n",
+			wantApply: []string{"systemctl --user --root=/ mask bp-sync.service"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(
+			tt.name,
+			func(t *testing.T) {
+				sys := userUnitSys(t, tt.isEnabled, tt.show)
+				for _, cmd := range tt.wantApply {
+					sys.on(cmd, "", 0)
+				}
+
+				change, err := tt.resource.Check(context.Background(), sys)
+				require.NoError(t, err)
+				assert.Equal(t, tt.wantDiff, change.Diff)
+				assert.Equal(t, tt.wantDiff == "", change.InSync)
+				if tt.wantApply != nil {
+					sys.ran = nil
+					require.NoError(t, tt.resource.Apply(context.Background(), sys))
+					assert.Equal(t, tt.wantApply, sys.ran[len(sys.ran)-len(tt.wantApply):])
+				}
+			},
+		)
+	}
+}
+
+func TestUserService_RunsAsTheUser(t *testing.T) {
+	sys := userUnitSys(t, "disabled", "ActiveState=inactive\n")
+	users := map[string]string{}
+	runtimeDirs := map[string]string{}
+	for _, cmd := range []string{
+		"systemctl --user --root=/ is-enabled bp-sync.service",
+		"systemctl --user --root=/ enable bp-sync.service",
+		"systemctl --user daemon-reload",
+		"systemctl --user start bp-sync.service",
+		userShow + "bp-sync.service",
+	} {
+		run := sys.commands[cmd]
+		sys.commands[cmd] = func(c Cmd) Result {
+			users[cmd], runtimeDirs[cmd] = c.User, c.Env["XDG_RUNTIME_DIR"]
+			if run == nil {
+				return Result{}
+			}
+			return run(c)
+		}
+	}
+
+	require.NoError(
+		t,
+		UserService{User: "alice", Name: "bp-sync.service", Enabled: true}.Apply(context.Background(), sys),
+	)
+
+	for cmd, user := range users {
+		assert.Equal(t, "alice", user, cmd)
+		if !strings.Contains(cmd, "--root=/") {
+			assert.Equal(t, fmt.Sprintf("/run/user/%d", os.Getuid()), runtimeDirs[cmd], cmd)
+		}
+	}
+	assert.Len(t, users, 5)
+}
+
+func TestUserService_ReplacesBrokenLinks(t *testing.T) {
+	sys := newTestSys(t)
+	wants := "/home/alice/.config/systemd/user/default.target.wants"
+	sys.write("/usr/lib/systemd/user/bp-sync.service", "")
+	require.NoError(t, os.MkdirAll(sys.path(wants), 0o755))
+	require.NoError(
+		t,
+		os.Symlink("/home/alice/.local/share/systemd/user/bp-sync.service", sys.path(wants+"/bp-sync.service")),
+	)
+	require.NoError(t, os.Symlink("/usr/lib/systemd/user/bp-sync.service", sys.path(wants+"/other.service")))
+	// Relative, so it resolves within the test's root.
+	requires := "/home/alice/.config/systemd/user/graphical-session.target.requires"
+	require.NoError(t, os.MkdirAll(sys.path(requires), 0o755))
+	require.NoError(
+		t,
+		os.Symlink("../../../../../../usr/lib/systemd/user/bp-sync.service", sys.path(requires+"/bp-sync.service")),
+	)
+	// systemd counts the broken link as enabling the unit.
+	sys.commands["systemctl --user --root=/ is-enabled bp-sync.service"] = func(Cmd) Result {
+		if sys.exists(wants + "/bp-sync.service") {
+			return Result{Stdout: "enabled\n"}
+		}
+		return Result{Stdout: "disabled\n", Code: 1}
+	}
+	sys.commands["test -e *"] = func(c Cmd) Result {
+		assert.Equal(t, "alice", c.User)
+		if _, err := os.Stat(sys.path(c.Argv[2])); err != nil {
+			return Result{Code: 1}
+		}
+		return Result{}
+	}
+	sys.on(fmt.Sprintf("systemctl is-active --quiet user@%d.service", os.Getuid()), "", 3)
+	sys.on("systemctl --user --root=/ enable bp-sync.service", "", 0)
+	r := UserService{User: "alice", Name: "bp-sync.service", Enabled: true}
+
+	change, err := r.Check(context.Background(), sys)
+	require.NoError(t, err)
+	assert.Equal(t, "remove broken link "+wants+"/bp-sync.service\nenable\n", change.Diff)
+
+	sys.ran = nil
+	require.NoError(t, r.Apply(context.Background(), sys))
+	assert.False(t, sys.exists(wants+"/bp-sync.service"))
+	assert.True(t, sys.exists(wants+"/other.service"))
+	assert.True(t, sys.exists(requires+"/bp-sync.service"))
+	assert.Equal(t, "systemctl --user --root=/ enable bp-sync.service", sys.ran[len(sys.ran)-1])
+}
+
+func TestUserService_NotYetCheckable(t *testing.T) {
+	sys := userUnitSys(t, "not-found", "")
+
+	_, err := UserService{User: "alice", Name: "bp-sync.service", Enabled: true}.Check(context.Background(), sys)
+	require.ErrorIs(t, err, ErrNotYetCheckable)
+
+	_, err = UserService{User: "carol", Name: "bp-sync.service", Enabled: true}.Check(context.Background(), sys)
+	assert.ErrorIs(t, err, ErrNotYetCheckable)
+}
+
 func TestUser_Create(t *testing.T) {
 	sys := newTestSys(t)
 	sys.on("useradd *", "", 0)

@@ -116,6 +116,7 @@ var resourceTypes = registry(
 	PackageUpdate{},
 	Service{},
 	ServiceAction{},
+	UserService{},
 	User{},
 	Users{},
 	GroupMembers{},
@@ -324,6 +325,18 @@ type ServiceAction struct {
 	// Action is "reload" or "restart". Reloading a unit that isn't running
 	// starts it instead.
 	Action string `json:"action"`
+}
+
+// UserService manages a systemd user unit's state for one user, as Service
+// does for system units. Its unit files are changed whether or not the user
+// is logged in, but it's only started or stopped while their manager runs.
+// Their enable links for it that point at files that no longer exist are
+// removed, as systemd counts them as enabling it.
+type UserService struct {
+	User    string `json:"user"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	Masked  bool   `json:"masked,omitempty"`
 }
 
 // User manages an account. New accounts get a home directory.
@@ -562,6 +575,8 @@ func (r PackageUpdate) ID() string { return "package-update" }
 func (r Service) ID() string { return "service:" + r.Name }
 
 func (r ServiceAction) ID() string { return r.Action + ":" + r.Name }
+
+func (r UserService) ID() string { return "user-service:" + r.User + ":" + r.Name }
 
 func (r User) ID() string { return "user:" + r.Name }
 
