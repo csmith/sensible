@@ -44,6 +44,9 @@ type HostEntry struct {
 	HostKeys HostKeys `yaml:"host_keys"`
 	// Roles are the host's roles, each with the parameters the host sets.
 	Roles map[string]RoleParams `yaml:"roles"`
+	// Traits are facts about the host, such as its hardware, that pick
+	// roles' variant files.
+	Traits map[string]string `yaml:"traits"`
 	// Snippets are added after its roles' snippets of the same name.
 	Snippets map[string][]string `yaml:"snippets"`
 	// SSHKey is an OpenSSH-format private key for the sensible account. A
@@ -815,6 +818,7 @@ func (f *FileConfig) reveal(keys *keyring) error {
 type templateData struct {
 	Host     string
 	Hostname string
+	Traits   map[string]string
 }
 
 // renderTemplates renders the content of the templated files, with the
@@ -829,7 +833,7 @@ func (c *Config) renderTemplates(host hostNames, hostSnippets map[string][]strin
 	}
 	c.Snippets = snippets
 	funcs := template.FuncMap{"snippets": func(name string) []string { return snippets[name] }}
-	data := templateData{Host: host.name, Hostname: host.hostname}
+	data := templateData{Host: host.name, Hostname: host.hostname, Traits: host.traits}
 	for i, f := range c.Files {
 		if !f.Template {
 			continue
@@ -1022,6 +1026,8 @@ type Repo struct {
 	keys            *keyring
 	// roles maps every role, including child roles, to its children.
 	roles map[string][]string
+	// variants are each role's variant files, in the order they merge.
+	variants map[string][]roleVariant
 	// stacks are the roles with a docker-compose.yml, or whose partials
 	// have one.
 	stacks map[string]*stackDef
@@ -1516,6 +1522,11 @@ func (r *Repo) readHosts() error {
 			return fmt.Errorf("merging %s: %w", dir, err)
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(inv.Hosts)) {
+		if err := checkTraits(inv.Hosts[name].Traits); err != nil {
+			return fmt.Errorf("%s: %s: %w", dir, name, err)
+		}
+	}
 	r.inventory = inv
 	r.sources = sources
 	return nil
@@ -1640,6 +1651,7 @@ func indent(s, prefix string) string {
 // have that don't exist.
 func (r *Repo) checkLayout() error {
 	r.roles = map[string][]string{}
+	r.variants = map[string][]roleVariant{}
 	r.stacks = map[string]*stackDef{}
 	r.volumes = map[string]map[string]Perms{}
 	r.roleVhosts = map[string][]*ast.TagNode{}
@@ -1731,19 +1743,15 @@ func (r *Repo) checkRole(role string, topLevel bool) error {
 			hasBase = true
 		case e.Name() == host.ComposeFile:
 		case isVariantFile(e.Name()):
-			family := strings.TrimSuffix(strings.TrimPrefix(e.Name(), "role."), ".yml")
-			if !slices.Contains(host.OSFamilies, family) {
-				return fmt.Errorf(
-					"%s: unknown OS %q; expected one of %s",
-					file,
-					family,
-					strings.Join(host.OSFamilies, ", "),
-				)
+			v, err := parseVariant(e.Name())
+			if err != nil {
+				return fmt.Errorf("%s: %w", file, err)
 			}
+			r.variants[role] = append(r.variants[role], v)
 			hasVariant = true
 		default:
 			return fmt.Errorf(
-				"%s: unexpected file; expected role.yml, role.<os>.yml, %s, or a file in compose.files",
+				"%s: unexpected file; expected role.yml, a variant such as role.<os>.yml, %s, or a file in compose.files",
 				file,
 				host.ComposeFile,
 			)
@@ -1756,6 +1764,7 @@ func (r *Repo) checkRole(role string, topLevel bool) error {
 	if err := r.readRoleVhosts(role, entries); err != nil {
 		return err
 	}
+	slices.SortStableFunc(r.variants[role], func(a, b roleVariant) int { return a.qualifiers() - b.qualifiers() })
 	slices.Sort(children)
 	r.roles[role] = children
 	return nil

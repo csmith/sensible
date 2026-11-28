@@ -13,8 +13,8 @@ ca.state.yml              Written by sensible: the certificate authorities
 dns.state.yml             Written by sensible: the DNS names it manages
 bootstrap.state.yml       Written by sensible: the key bootstrap binaries authorize
 roles/<name>/role.yml     What a role configures
-roles/<name>/role.debian.yml, role.arch.yml
-                          Additions for one OS (optional)
+roles/<name>/role.arch.yml, role.amd-gpu.yml, ...
+                          Additions for some hosts (optional)
 roles/<name>/docker-compose.yml
                           Makes the role a Compose stack (optional)
 roles/<name>/files/       Sources for the role's files (optional)
@@ -59,6 +59,8 @@ web1:
   Bootstrap saves the key it accepts, so this is only written by hand to pin
   a key in advance.
 - `roles` are the host's roles, each with the parameters the host sets.
+- `traits` say what the host is, such as `gpu: amd`, for roles'
+  [variants](#variants) to match.
 - `snippets` add to its roles' snippets. See [Files](files.md#templates).
 
 Bootstrap writes the host's credentials to `hosts.d/<host>.state.yml`, and
@@ -125,11 +127,11 @@ colour above. A list the host sets replaces the default. Setting a parameter
 the role doesn't declare is an error, and a `!param` whose value is null drops
 the key or list item it's in.
 
-### OS variants
+### Variants
 
-`role.debian.yml` and `role.arch.yml` are merged over `role.yml` on hosts of
-that family, which covers Ubuntu under `debian`. They're for the parts that
-differ, such as package names:
+A variant is a role file merged over `role.yml` on some hosts, for the parts
+that differ between them. `role.debian.yml` and `role.arch.yml` apply on
+hosts of that OS family, which covers Ubuntu under `debian`:
 
 ```yaml
 # roles/zsh/role.arch.yml
@@ -142,6 +144,36 @@ aur:
 packages:
   install: [autojump]
 ```
+
+`role.<value>-<trait>.yml` applies on hosts whose `traits` give the trait
+that value, and `other` stands for any value none of the role's variants
+name. A host with a role that has variants for a trait must declare it.
+
+```yaml
+# hosts.d/ardor.yml
+ardor:
+  traits:
+    gpu: intel
+  roles:
+    desktop-dev:
+```
+
+```yaml
+# roles/desktop-dev/role.amd-gpu.yml
+packages:
+  install: [ollama-rocm]
+```
+
+```yaml
+# roles/desktop-dev/role.other-gpu.yml
+packages:
+  install: [ollama]
+```
+
+Qualifiers combine, and a variant applies when they all match:
+`role.arch.amd-gpu.yml` is for Arch hosts with an AMD GPU. Variants merge in
+order of how many qualifiers they have, then by name. Trait names are lower
+case letters, digits and `_`, and values can also have `-`.
 
 ### Children
 
@@ -200,8 +232,9 @@ compose:
     POSTGRES_ARGS: !replace "-c shared_buffers=1GB"
 ```
 
-An OS variant isn't checked against `role.yml`: it's merged over it, so a
-value it sets wins.
+A variant isn't checked against `role.yml`: it's merged over it, so a value
+it sets wins. Variants that apply to the same host are checked against each
+other.
 
 ## Tags
 

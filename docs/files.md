@@ -64,8 +64,9 @@ roles can contribute to one file. Roles give pieces of text under `snippets`,
 by name, and a host file can add its own. `snippets "name"` in a template is
 that name's list: the roles' in role name order, then the host's. It's empty
 when nothing gives any, and the file is still written. `.Host` is the host's
-name in `hosts.d`, and `.Hostname` the hostname its
-[`hostname`](system.md) setting gives it.
+name in `hosts.d`, `.Hostname` the hostname its [`hostname`](system.md)
+setting gives it, and `.Traits.<name>` one of its
+[traits](configuration.md#variants), which must be declared.
 
 ```yaml
 # roles/desktop/role.yml

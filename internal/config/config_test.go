@@ -136,6 +136,137 @@ tailscale:
 	assert.Equal(t, map[string]string{"ssh": "true"}, c.Tailscale.Settings)
 }
 
+func TestHostConfig_traitVariants(t *testing.T) {
+	r := newTestRepo(
+		t,
+		map[string]string{
+			"hosts.d/hosts.yml": `
+amd: {traits: {gpu: amd}, roles: {dev: }}
+intel: {traits: {gpu: intel, form: laptop}, roles: {dev: }}
+none: {traits: {gpu: none}, roles: {dev: }}
+`,
+			"roles/dev/role.yml":                  "packages:\n  install: [git]\n",
+			"roles/dev/role.amd-gpu.yml":          "packages:\n  install: [ollama-rocm]\n",
+			"roles/dev/role.other-gpu.yml":        "packages:\n  install: [ollama]\n",
+			"roles/dev/role.none-gpu.yml":         "timezone: {zone: UTC}\n",
+			"roles/dev/role.arch.amd-gpu.yml":     "aur:\n  packages: [rocm-tool]\n",
+			"roles/dev/role.debian.yml":           "packages:\n  install: [build-essential]\n",
+			"roles/dev/role.debian.other-gpu.yml": "packages:\n  install: [debian-other]\n",
+		},
+	).open(t)
+
+	install := func(name, os string) ([]string, *AURConfig) {
+		c, err := r.HostConfig(name, os)
+		require.NoError(t, err)
+		return c.Packages.Install, c.AUR
+	}
+	packages, aur := install("amd", "arch")
+	assert.Equal(t, []string{"git", "ollama-rocm"}, packages)
+	assert.Equal(t, []string{"rocm-tool"}, []string(aur.Packages))
+
+	packages, aur = install("amd", "debian")
+	assert.Equal(t, []string{"git", "ollama-rocm", "build-essential"}, packages)
+	assert.Nil(t, aur)
+
+	packages, _ = install("intel", "debian")
+	assert.Equal(t, []string{"git", "build-essential", "ollama", "debian-other"}, packages)
+
+	c, err := r.HostConfig("none", "arch")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"git"}, []string(c.Packages.Install))
+	assert.Equal(t, "UTC", c.Timezone.Zone)
+}
+
+func TestHostConfig_traitErrors(t *testing.T) {
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{
+			"undeclared trait",
+			map[string]string{
+				"hosts.d/hosts.yml":          "alpha: {roles: {dev: }}\n",
+				"roles/dev/role.yml":         "",
+				"roles/dev/role.amd-gpu.yml": "",
+			},
+			"role.amd-gpu.yml: the host doesn't declare the gpu trait",
+		},
+		{
+			"variants setting a value differently",
+			map[string]string{
+				"hosts.d/hosts.yml":              "alpha: {traits: {gpu: amd, form: laptop}, roles: {dev: }}\n",
+				"roles/dev/role.yml":             "",
+				"roles/dev/role.amd-gpu.yml":     "timezone: {zone: UTC}\n",
+				"roles/dev/role.laptop-form.yml": "timezone: {zone: Europe/London}\n",
+			},
+			"set timezone.zone differently",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(
+			tt.name,
+			func(t *testing.T) {
+				_, err := newTestRepo(t, tt.files).open(t).HostConfig("alpha", "debian")
+				assert.ErrorContains(t, err, tt.want)
+			},
+		)
+	}
+}
+
+func TestOpen_traitErrors(t *testing.T) {
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{
+			"trait named other",
+			map[string]string{"hosts.d/hosts.yml": "alpha: {traits: {gpu: other}}\n"},
+			`gpu: "other" stands for`,
+		},
+		{
+			"invalid trait name",
+			map[string]string{"hosts.d/hosts.yml": "alpha: {traits: {GPU: amd}}\n"},
+			`"GPU" isn't a valid name`,
+		},
+		{
+			"invalid trait value",
+			map[string]string{"hosts.d/hosts.yml": "alpha: {traits: {gpu: a.b}}\n"},
+			`"a.b" isn't a valid value`,
+		},
+		{
+			"unknown OS",
+			map[string]string{"roles/dev/role.yml": "", "roles/dev/role.bsd.yml": ""},
+			`role.bsd.yml: unknown OS "bsd"`,
+		},
+		{
+			"invalid trait qualifier",
+			map[string]string{"roles/dev/role.yml": "", "roles/dev/role.amd-.yml": ""},
+			`"amd-" isn't a trait qualifier`,
+		},
+		{
+			"trait qualified twice",
+			map[string]string{"roles/dev/role.yml": "", "roles/dev/role.amd-gpu.intel-gpu.yml": ""},
+			"qualifies the gpu trait more than once",
+		},
+		{
+			"OS qualified twice",
+			map[string]string{"roles/dev/role.yml": "", "roles/dev/role.arch.debian.yml": ""},
+			"qualifies the OS more than once",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(
+			tt.name,
+			func(t *testing.T) {
+				_, err := newTestRepo(t, tt.files).tryOpen()
+				assert.ErrorContains(t, err, tt.want)
+			},
+		)
+	}
+}
+
 func TestHostConfig_roleGroups(t *testing.T) {
 	r := newTestRepo(
 		t,
@@ -1549,6 +1680,7 @@ func TestHostConfig_templatedFiles(t *testing.T) {
 			"hosts.d/hosts.yml": `
 alpha:
   roles: {b: , a: , list: }
+  traits: {gpu: amd}
   snippets:
     apps: [host-app]
 `,
@@ -1565,7 +1697,7 @@ files:
   - path: /etc/plain
     content: "{{.Host}}"
 `,
-			"roles/list/files/apps.yml.tmpl": "# {{.Host}}\n{{range snippets \"apps\"}}- {{.}}\n{{end}}",
+			"roles/list/files/apps.yml.tmpl": "# {{.Host}} {{.Traits.gpu}}\n{{range snippets \"apps\"}}- {{.}}\n{{end}}",
 		},
 	).open(t).HostConfig("alpha", "debian")
 	require.NoError(t, err)
@@ -1573,7 +1705,7 @@ files:
 	for _, f := range c.Files {
 		byPath[f.Path] = f.Data
 	}
-	assert.Equal(t, "# alpha\n- a-one\n- a-two\n- b-one\n- host-app\n", byPath["/etc/apps.yml"])
+	assert.Equal(t, "# alpha amd\n- a-one\n- a-two\n- b-one\n- host-app\n", byPath["/etc/apps.yml"])
 	assert.Empty(t, byPath["/etc/empty"])
 	assert.Equal(t, "{{.Host}}", byPath["/etc/plain"])
 }
@@ -1701,6 +1833,14 @@ func TestHostConfig_fileErrors(t *testing.T) {
 				"roles/b/role.yml": "",
 			},
 			"can't evaluate field Nope",
+		},
+		{
+			"template using a trait the host doesn't declare",
+			map[string]string{
+				"roles/a/role.yml": "files: [{path: /etc/x, content: \"{{.Traits.gpu}}\", template: true}]\n",
+				"roles/b/role.yml": "",
+			},
+			`map has no entry for key "gpu"`,
 		},
 		{
 			"missing source",

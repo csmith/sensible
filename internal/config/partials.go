@@ -335,6 +335,7 @@ func (u partialUse) fillArgs(
 // hostNames are what {host} and {hostname} stand for on a host.
 type hostNames struct {
 	name, hostname string
+	traits         map[string]string
 }
 
 // providedPlaceholders are the values a partial's files and a role's

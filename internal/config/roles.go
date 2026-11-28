@@ -34,7 +34,7 @@ func (r *Repo) HostConfig(name, osFamily string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	names := hostNames{name: name, hostname: hostname}
+	names := hostNames{name: name, hostname: hostname, traits: r.inventory.Hosts[name].Traits}
 	var merged ast.Node
 	expansions := map[string]expansion{}
 	set := map[string]setBy{}
@@ -108,7 +108,12 @@ func (r *Repo) hostname(name, osFamily string, roles map[string]RoleParams) (str
 	const unknown = "{" + hostnamePlaceholder + "}"
 	var merged ast.Node
 	for _, role := range slices.Sorted(maps.Keys(roles)) {
-		e, err := r.expandRole(hostNames{name: name, hostname: unknown}, role, osFamily, roles[role])
+		e, err := r.expandRole(
+			hostNames{name: name, hostname: unknown, traits: r.inventory.Hosts[name].Traits},
+			role,
+			osFamily,
+			roles[role],
+		)
 		if err != nil {
 			return "", fmt.Errorf("%s: role %s: %w", name, role, err)
 		}
@@ -211,9 +216,9 @@ type expansion struct {
 }
 
 func (r *Repo) expandRole(host hostNames, role, osFamily string, params RoleParams) (expansion, error) {
-	files := []string{filepath.Join("roles", role, "role.yml")}
-	if osFamily != "" {
-		files = append(files, filepath.Join("roles", role, "role."+osFamily+".yml"))
+	files, err := r.roleFiles(role, osFamily, host.traits)
+	if err != nil {
+		return expansion{}, err
 	}
 
 	type layer struct {
@@ -251,6 +256,11 @@ func (r *Repo) expandRole(host hostNames, role, osFamily string, params RolePara
 	if err != nil {
 		return expansion{}, err
 	}
+	if set == nil {
+		set = map[string]setBy{}
+	}
+	// Variants can't merge over each other, as several may apply.
+	variantSet := map[string]setBy{}
 	for _, l := range layers {
 		node, err := substitute(l.node, values)
 		if err != nil {
@@ -264,10 +274,12 @@ func (r *Repo) expandRole(host hostNames, role, osFamily string, params RolePara
 		}
 		// The role's partials are beneath role.yml, which can only replace
 		// what they set with !replace. Its variants replace freely.
-		if l.base && set != nil {
-			if err := checkConflicts(r.path(l.file), withoutReplaced(node), set); err != nil {
-				return expansion{}, fmt.Errorf("%s: %w", r.path("roles", role), err)
-			}
+		against, checked := set, withoutReplaced(node)
+		if !l.base {
+			against, checked = variantSet, node
+		}
+		if err := checkConflicts(r.path(l.file), checked, against); err != nil {
+			return expansion{}, fmt.Errorf("%s: %w", r.path("roles", role), err)
 		}
 		merged = merge(merged, node)
 	}
@@ -290,6 +302,119 @@ func (r *Repo) expandRole(host hostNames, role, osFamily string, params RolePara
 		migrations:   migrations,
 		placeholders: placeholders,
 	}, nil
+}
+
+// roleFiles are the role's files that apply to a host: its role.yml, then
+// its variants in the order they merge.
+func (r *Repo) roleFiles(role, osFamily string, traits map[string]string) ([]string, error) {
+	files := []string{filepath.Join("roles", role, "role.yml")}
+	for _, v := range r.variants[role] {
+		ok, err := v.applies(osFamily, traits, r.variants[role])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", r.path("roles", role, v.file), err)
+		}
+		if ok {
+			files = append(files, filepath.Join("roles", role, v.file))
+		}
+	}
+	return files, nil
+}
+
+// roleVariant is a role file merged over role.yml on the hosts its name
+// qualifies: role.<os>.yml, role.<value>-<trait>.yml, or several qualifiers,
+// such as role.arch.amd-gpu.yml.
+type roleVariant struct {
+	file   string
+	os     string
+	traits map[string]string
+}
+
+// otherValue qualifies a variant for the hosts whose value of a trait none
+// of the role's other variants names.
+const otherValue = "other"
+
+var (
+	traitName  = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	traitValue = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+)
+
+func parseVariant(name string) (roleVariant, error) {
+	v := roleVariant{
+		file:   name,
+		traits: map[string]string{},
+	}
+	for q := range strings.SplitSeq(strings.TrimSuffix(strings.TrimPrefix(name, "role."), ".yml"), ".") {
+		i := strings.LastIndex(q, "-")
+		switch {
+		case i >= 0:
+			value, trait := q[:i], q[i+1:]
+			if !traitName.MatchString(trait) || !traitValue.MatchString(value) {
+				return roleVariant{}, fmt.Errorf("%q isn't a trait qualifier, such as amd-gpu", q)
+			}
+			if _, ok := v.traits[trait]; ok {
+				return roleVariant{}, fmt.Errorf("qualifies the %s trait more than once", trait)
+			}
+			v.traits[trait] = value
+		case slices.Contains(host.OSFamilies, q):
+			if v.os != "" {
+				return roleVariant{}, errors.New("qualifies the OS more than once")
+			}
+			v.os = q
+		default:
+			return roleVariant{}, fmt.Errorf(
+				"unknown OS %q; expected one of %s, or a trait qualifier, such as amd-gpu",
+				q,
+				strings.Join(host.OSFamilies, ", "),
+			)
+		}
+	}
+	return v, nil
+}
+
+// applies reports whether the variant applies to a host. all are the role's
+// variants, which decide what other stands for. A trait the host doesn't
+// declare is an error, even where the OS doesn't match.
+func (v roleVariant) applies(osFamily string, traits map[string]string, all []roleVariant) (bool, error) {
+	ok := v.os == "" || v.os == osFamily
+	for _, trait := range slices.Sorted(maps.Keys(v.traits)) {
+		has, declared := traits[trait]
+		if !declared {
+			return false, fmt.Errorf("the host doesn't declare the %s trait", trait)
+		}
+		if want := v.traits[trait]; want == otherValue {
+			ok = ok && !slices.ContainsFunc(all, func(o roleVariant) bool { return o.traits[trait] == has })
+		} else {
+			ok = ok && want == has
+		}
+	}
+	return ok, nil
+}
+
+func (v roleVariant) qualifiers() int {
+	if v.os != "" {
+		return len(v.traits) + 1
+	}
+	return len(v.traits)
+}
+
+// checkTraits rejects a host's traits that variants couldn't name.
+func checkTraits(traits map[string]string) error {
+	for _, name := range slices.Sorted(maps.Keys(traits)) {
+		value := traits[name]
+		switch {
+		case !traitName.MatchString(name):
+			return fmt.Errorf("traits: %q isn't a valid name: use lower case letters, digits and _", name)
+		case value == otherValue:
+			return fmt.Errorf("traits: %s: %q stands for the values variants don't name", name, otherValue)
+		case !traitValue.MatchString(value):
+			return fmt.Errorf(
+				"traits: %s: %q isn't a valid value: use lower case letters, digits, _ and -",
+				name,
+				value,
+			)
+		}
+	}
+	return nil
 }
 
 // prepareLayer splits a role file into its settings and parameters, and fills
