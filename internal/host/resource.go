@@ -134,6 +134,8 @@ var resourceTypes = registry(
 	CertRecords{},
 	TailscaleSet{},
 	DisownedTailscale{},
+	XfconfProperty{},
+	DisownedXfconf{},
 	DockerNetwork{},
 	DockerNetworks{},
 	SystemdUnits{},
@@ -503,6 +505,24 @@ type TailscaleSet struct {
 // but pruning resets each to its default.
 type DisownedTailscale struct{}
 
+// XfconfProperty sets one Xfce setting for a user. While the user has a
+// session with xfconfd running, it's set there, taking effect at once;
+// otherwise it's written into the channel's file, for their next login.
+type XfconfProperty struct {
+	User    string `json:"user"`
+	Channel string `json:"channel"`
+	// Property is its path, e.g. "/commands/custom/Super_L".
+	Property string `json:"property"`
+	// Type is one NormalizeXfconf takes, e.g. "string" or "uint".
+	Type  string `json:"type"`
+	Value string `json:"value"`
+}
+
+// DisownedXfconf warns about the properties recorded in XfconfRecords that
+// no XfconfRecord earlier in the same run declares. Applying never changes
+// them, but pruning resets each.
+type DisownedXfconf struct{}
+
 // KeptLeftovers keeps leftovers that match its glob patterns out of every
 // Pruner later in the same run, so they're neither warned about nor pruned.
 type KeptLeftovers struct {
@@ -580,6 +600,10 @@ func (r SystemdUnits) ID() string { return "systemd-units:" + r.Prefix }
 func (r TailscaleSet) ID() string { return "tailscale-set" }
 
 func (r DisownedTailscale) ID() string { return "disowned-tailscale" }
+
+func (r XfconfProperty) ID() string { return "xfconf:" + xfconfKey(r.User, r.Channel, r.Property) }
+
+func (r DisownedXfconf) ID() string { return "disowned-xfconf" }
 
 func (r KeptLeftovers) ID() string {
 	if r.External {

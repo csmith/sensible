@@ -1807,3 +1807,25 @@ func TestHostConfig_serviceErrors(t *testing.T) {
 		)
 	}
 }
+
+func TestHostConfig_xfconfValuesAreStrings(t *testing.T) {
+	c, err := newTestRepo(
+		t,
+		map[string]string{
+			"hosts.d/hosts.yml": "alpha:\n  roles: {a:, b:}\n",
+			"roles/a/role.yml": "xfconf:\n" +
+				"  - {user: chris, channel: xfwm4, property: /general/count, type: int, value: 4}\n",
+			"roles/b/role.yml": "xfconf:\n" +
+				"  - {user: chris, channel: xfwm4, property: /general/snap, type: bool, value: true}\n",
+		},
+	).open(t).HostConfig("alpha", "debian")
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		[]XfconfConfig{
+			{User: "chris", Channel: "xfwm4", Property: "/general/count", Type: "int", Value: "4"},
+			{User: "chris", Channel: "xfwm4", Property: "/general/snap", Type: "bool", Value: "true"},
+		},
+		c.Xfconf,
+	)
+}

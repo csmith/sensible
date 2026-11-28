@@ -350,3 +350,52 @@ func sshdSocketRestart(h Host) host.Command {
 		},
 	}
 }
+
+var xfconfChannel = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+// xfconf sets the users' Xfce settings roles give, recording each so prune
+// finds those nothing declares any more.
+func xfconf(h Host) ([]host.Resource, error) {
+	if len(h.Config.Xfconf) == 0 {
+		return nil, nil
+	}
+	rs := []host.Resource{
+		host.Dir{Path: host.XfconfRecords, Owner: "root", Group: "root", Mode: 0o700},
+	}
+	set := map[string]host.XfconfProperty{}
+	for i, c := range h.Config.Xfconf {
+		switch {
+		case c.User == "" || c.Channel == "" || c.Property == "" || c.Type == "":
+			return nil, fmt.Errorf("host %s: xfconf[%d] needs a user, channel, property and type", h.Name, i)
+		case !xfconfChannel.MatchString(c.Channel):
+			return nil, fmt.Errorf("host %s: xfconf[%d]: invalid channel %q", h.Name, i, c.Channel)
+		case !strings.HasPrefix(c.Property, "/") || slices.Contains(strings.Split(c.Property[1:], "/"), ""):
+			return nil, fmt.Errorf(
+				"host %s: xfconf[%d]: property %q must be a path such as /general/theme",
+				h.Name,
+				i,
+				c.Property,
+			)
+		}
+		value, err := host.NormalizeXfconf(c.Type, c.Value)
+		if err != nil {
+			return nil, fmt.Errorf("host %s: xfconf[%d]: %w", h.Name, i, err)
+		}
+		r := host.XfconfProperty{User: c.User, Channel: c.Channel, Property: c.Property, Type: c.Type, Value: value}
+		if prev, ok := set[r.ID()]; ok {
+			if prev != r {
+				return nil, fmt.Errorf(
+					"host %s: xfconf property %s%s is set twice for %s",
+					h.Name,
+					c.Channel,
+					c.Property,
+					c.User,
+				)
+			}
+			continue
+		}
+		set[r.ID()] = r
+		rs = append(rs, r, host.XfconfRecord(c.User, c.Channel, c.Property))
+	}
+	return rs, nil
+}

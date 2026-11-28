@@ -121,3 +121,28 @@ The `.zshrc` is overwritten on every change, so users put their own settings
 in `~/.zshrc.local`, which it sources. A user's `shell` under `users` can't
 disagree with `zsh.users`. Once a user leaves `zsh.users`, the `.zshrc`
 sensible wrote is left for prune.
+
+## Xfce settings
+
+`xfconf` sets single Xfce settings for a user, leaving the rest of the
+channel as it is. Each has a `user`, a `channel`, a `property` path and a
+`type`, which is one of `string`, `bool`, `int`, `uint`, `int64`, `uint64`
+and `double`, and its `value`. A property shows as a change when its value
+or type differs.
+
+```yaml
+# roles/desktop/role.yml
+xfconf:
+  - user: chris
+    channel: xfce4-keyboard-shortcuts
+    property: /commands/custom/Super_L
+    type: string
+    value: /usr/bin/glauncher
+```
+
+While the user is logged in, Xfce holds its settings in memory, so the
+setting is given to their session, as `xfconf-query` would, and takes effect
+at once. Otherwise it's written into the channel's file under
+`~/.config/xfce4/xfconf/xfce-perchannel-xml`, for their next login. Once no
+role sets a property, it's left as it is with a warning, and prune offers to
+reset it to Xfce's default.

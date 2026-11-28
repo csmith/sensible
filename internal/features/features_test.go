@@ -2089,8 +2089,8 @@ func TestResources_recordsOnlyPackagesSafeToPrune(t *testing.T) {
 }
 
 // trailingDisowned returns the Disowned resources, requiring them,
-// DisownedPackages, DisownedAptSources, DisownedPacmanRepos and
-// DisownedTailscale to come after every other resource.
+// DisownedPackages, DisownedAptSources, DisownedPacmanRepos,
+// DisownedTailscale and DisownedXfconf to come after every other resource.
 func trailingDisowned(t *testing.T, rs host.ResourceList) []host.Disowned {
 	t.Helper()
 	var disowned []host.Disowned
@@ -2100,7 +2100,8 @@ func trailingDisowned(t *testing.T, rs host.ResourceList) []host.Disowned {
 		case host.Disowned:
 			disowned = append(disowned, d)
 			trailing = true
-		case host.DisownedPackages, host.DisownedAptSources, host.DisownedPacmanRepos, host.DisownedTailscale:
+		case host.DisownedPackages, host.DisownedAptSources, host.DisownedPacmanRepos, host.DisownedTailscale,
+			host.DisownedXfconf:
 			trailing = true
 		default:
 			require.False(t, trailing, "%s comes after a disowned resource", r.ID())
@@ -2484,4 +2485,74 @@ func TestResources_serviceAlsoRunByAFeature(t *testing.T) {
 	_, err := Resources(h)
 
 	assert.ErrorContains(t, err, "service systemd-timesyncd is given two different states")
+}
+
+func TestResources_xfconf(t *testing.T) {
+	h := testHost(archLinux)
+	prop := config.XfconfConfig{
+		User:     "alice",
+		Channel:  "xfce4-keyboard-shortcuts",
+		Property: "/commands/custom/Super_L",
+		Type:     "string",
+		Value:    "/usr/bin/glauncher",
+	}
+	h.Config.Xfconf = []config.XfconfConfig{
+		prop,
+		{User: "alice", Channel: "xfwm4", Property: "/general/count", Type: "int", Value: "04"},
+		prop,
+	}
+
+	rs, err := Resources(h)
+	require.NoError(t, err)
+	got := ids(rs)
+	want := host.XfconfProperty{
+		User:     "alice",
+		Channel:  "xfwm4",
+		Property: "/general/count",
+		Type:     "int",
+		Value:    "4",
+	}
+	r, ok := find[host.XfconfProperty](rs, want.ID())
+	require.True(t, ok)
+	assert.Equal(t, want, r)
+	record := host.XfconfRecord("alice", "xfce4-keyboard-shortcuts", "/commands/custom/Super_L").ID()
+	assert.Less(t, slices.Index(got, "dir:"+host.XfconfRecords), slices.Index(got, record))
+	assert.Less(
+		t,
+		slices.Index(got, "user:alice"),
+		slices.Index(got, "xfconf:alice:xfce4-keyboard-shortcuts/commands/custom/Super_L"),
+	)
+	assert.Contains(t, got, "disowned-xfconf")
+}
+
+func TestResources_xfconfErrors(t *testing.T) {
+	valid := config.XfconfConfig{User: "alice", Channel: "xfwm4", Property: "/general/count", Type: "int", Value: "4"}
+	tests := map[string]func(c *config.XfconfConfig){
+		"missing user":     func(c *config.XfconfConfig) { c.User = "" },
+		"bad channel":      func(c *config.XfconfConfig) { c.Channel = "a/b" },
+		"relative":         func(c *config.XfconfConfig) { c.Property = "general/count" },
+		"empty component":  func(c *config.XfconfConfig) { c.Property = "/general//count" },
+		"unknown type":     func(c *config.XfconfConfig) { c.Type = "array" },
+		"value not a type": func(c *config.XfconfConfig) { c.Value = "four" },
+	}
+	for name, mutate := range tests {
+		t.Run(
+			name,
+			func(t *testing.T) {
+				h := testHost(archLinux)
+				c := valid
+				mutate(&c)
+				h.Config.Xfconf = []config.XfconfConfig{c}
+				_, err := Resources(h)
+				assert.ErrorContains(t, err, "xfconf[0]")
+			},
+		)
+	}
+
+	h := testHost(archLinux)
+	other := valid
+	other.Value = "5"
+	h.Config.Xfconf = []config.XfconfConfig{valid, other}
+	_, err := Resources(h)
+	assert.ErrorContains(t, err, "set twice")
 }

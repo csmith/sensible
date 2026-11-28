@@ -194,6 +194,7 @@ type Config struct {
 	Directories []DirectoryConfig       `yaml:"directories"`
 	Files       []FileConfig            `yaml:"files"`
 	Services    map[string]ServiceState `yaml:"services"`
+	Xfconf      []XfconfConfig          `yaml:"xfconf"`
 	Leftovers   *LeftoversConfig        `yaml:"leftovers"`
 	// OIDCClients are the OIDC provider's clients, by client ID. They're set
 	// up from the controller, not on the host.
@@ -374,6 +375,16 @@ type RemoveConfig struct {
 	// Paths are removed, recursively, on every apply. Each is absolute, or
 	// "~user/..." for a path in a user's home.
 	Paths Set `yaml:"paths"`
+}
+
+// XfconfConfig is one of a user's Xfce settings.
+type XfconfConfig struct {
+	User    string `yaml:"user"`
+	Channel string `yaml:"channel"`
+	// Property is its path, e.g. "/commands/custom/Super_L".
+	Property string `yaml:"property"`
+	Type     string `yaml:"type"`
+	Value    string `yaml:"value"`
 }
 
 // LeftoversConfig acknowledges what sensible finds on a host but didn't put

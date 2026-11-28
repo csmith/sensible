@@ -64,7 +64,8 @@ See [Getting started](docs/getting-started.md) for the rest of the setup.
 
 Each area a role can configure has a page of its own:
 
-- [Accounts and access](docs/accounts.md): users, sudo, sshd and zsh
+- [Accounts and access](docs/accounts.md): users, sudo, sshd, zsh
+  and Xfce settings
 - [Software](docs/software.md): packages, apt repositories, the AUR, Docker
   and Tailscale
 - [System](docs/system.md): hostname, time, locale, services, jobs and the
