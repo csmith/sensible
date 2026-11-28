@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"text/template"
 	"time"
 
 	"chameth.com/x/file"
@@ -43,6 +44,8 @@ type HostEntry struct {
 	HostKeys HostKeys `yaml:"host_keys"`
 	// Roles are the host's roles, each with the parameters the host sets.
 	Roles map[string]RoleParams `yaml:"roles"`
+	// Snippets are added after its roles' snippets of the same name.
+	Snippets map[string][]string `yaml:"snippets"`
 	// SSHKey is an OpenSSH-format private key for the sensible account. A
 	// host without one hasn't been bootstrapped.
 	SSHKey       Secret    `yaml:"ssh_key"`
@@ -198,6 +201,9 @@ type Config struct {
 	UserServices map[string]map[string]ServiceState `yaml:"user_services"`
 	Xfconf       []XfconfConfig                     `yaml:"xfconf"`
 	Leftovers    *LeftoversConfig                   `yaml:"leftovers"`
+	// Snippets are pieces of text, by name, for templated files to use.
+	// Roles' lists concatenate in role name order.
+	Snippets map[string][]string `yaml:"snippets"`
 	// OIDCClients are the OIDC provider's clients, by client ID. They're set
 	// up from the controller, not on the host.
 	OIDCClients map[string]OIDCClientConfig `yaml:"oidc_clients"`
@@ -633,6 +639,8 @@ type FileConfig struct {
 	// AcceptRemote asks what to do when the file's been changed on the host,
 	// rather than overwriting it. It needs a Source that isn't encrypted.
 	AcceptRemote bool `yaml:"accept_remote"`
+	// Template renders the content with text/template. See templateData.
+	Template bool `yaml:"template"`
 
 	// Data is the file's content, decrypted. HostConfig sets it.
 	Data string `yaml:"-"`
@@ -766,6 +774,8 @@ func (f *FileConfig) reveal(keys *keyring) error {
 		return errors.New("set content or source, not both")
 	case f.AcceptRemote && (f.Source == "" || strings.HasSuffix(f.Source, ageSuffix)):
 		return errors.New("accept_remote needs a source that isn't encrypted")
+	case f.AcceptRemote && f.Template:
+		return errors.New("accept_remote can't be used with template")
 	case f.Content != nil:
 		var err error
 		if f.Data, f.Hidden, err = f.Content.reveal(); err != nil {
@@ -796,6 +806,44 @@ func (f *FileConfig) reveal(keys *keyring) error {
 		mode = 0o640
 	}
 	f.Perms = rootPerms(f.Perms, mode)
+	return nil
+}
+
+// templateData is what a templated file's content is rendered with, beside
+// the snippets function, which gives a snippet's list, empty if nothing
+// contributes to it.
+type templateData struct {
+	Host     string
+	Hostname string
+}
+
+// renderTemplates renders the content of the templated files, with the
+// host's snippets added after the roles'.
+func (c *Config) renderTemplates(host hostNames, hostSnippets map[string][]string) error {
+	snippets := maps.Clone(c.Snippets)
+	for name, s := range hostSnippets {
+		if snippets == nil {
+			snippets = map[string][]string{}
+		}
+		snippets[name] = append(slices.Clip(snippets[name]), s...)
+	}
+	c.Snippets = snippets
+	funcs := template.FuncMap{"snippets": func(name string) []string { return snippets[name] }}
+	data := templateData{Host: host.name, Hostname: host.hostname}
+	for i, f := range c.Files {
+		if !f.Template {
+			continue
+		}
+		t, err := template.New(f.Path).Funcs(funcs).Option("missingkey=error").Parse(f.Data)
+		if err != nil {
+			return fmt.Errorf("files: %w", err)
+		}
+		var out strings.Builder
+		if err := t.Execute(&out, data); err != nil {
+			return fmt.Errorf("files: %w", err)
+		}
+		c.Files[i].Data = out.String()
+	}
 	return nil
 }
 

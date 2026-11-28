@@ -77,6 +77,9 @@ func (r *Repo) HostConfig(name, osFamily string) (Config, error) {
 	if err := c.reveal(r.keys); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", name, err)
 	}
+	if err := c.renderTemplates(names, r.inventory.Hosts[name].Snippets); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", name, err)
+	}
 
 	if c.IssuedCerts, err = r.hostCerts(name, c.Certs); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", name, err)

@@ -59,6 +59,7 @@ web1:
   Bootstrap saves the key it accepts, so this is only written by hand to pin
   a key in advance.
 - `roles` are the host's roles, each with the parameters the host sets.
+- `snippets` add to its roles' snippets. See [Files](files.md#templates).
 
 Bootstrap writes the host's credentials to `hosts.d/<host>.state.yml`, and
 later runs add other state to it: generated secrets, issued certificates,
@@ -77,7 +78,7 @@ Each module is documented on its own page:
   `docker` and `tailscale`
 - [System](system.md): `hostname`, `timezone`, `locale`, `ntp`, `quiet_login`,
   `vim`, `services`, `user_services`, `jobs`, `firewall` and `remove`
-- [Files](files.md): `files`, `directories` and `leftovers`
+- [Files](files.md): `files`, `snippets`, `directories` and `leftovers`
 - [Compose stacks](stacks.md): the role's `docker-compose.yml`, `compose` and
   `migrations`
 - [Backups](backups.md): `backups` and `restic`

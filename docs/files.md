@@ -56,6 +56,51 @@ files:
     accept_remote: true
 ```
 
+### Templates
+
+A file with `template: true` is a Go
+[`text/template`](https://pkg.go.dev/text/template), which is how several
+roles can contribute to one file. Roles give pieces of text under `snippets`,
+by name, and a host file can add its own. `snippets "name"` in a template is
+that name's list: the roles' in role name order, then the host's. It's empty
+when nothing gives any, and the file is still written. `.Host` is the host's
+name in `hosts.d`, and `.Hostname` the hostname its
+[`hostname`](system.md) setting gives it.
+
+```yaml
+# roles/desktop/role.yml
+snippets:
+  startup-apps: [tile-windows]
+files:
+  - path: /home/chris/.config/startup/config.yml
+    source: startup.yml.tmpl
+    owner: chris
+    template: true
+```
+
+```yaml
+# roles/desktop-dev/role.yml
+snippets:
+  startup-apps: [gtodo, control]
+```
+
+```yaml
+# hosts.d/penderghast.yml
+penderghast:
+  roles: {desktop: , desktop-dev: }
+  snippets:
+    startup-apps: [steam]
+```
+
+```text
+# roles/desktop/files/startup.yml.tmpl
+{{range snippets "startup-apps"}}- {{printf "%q" .}}
+{{end}}
+```
+
+`render` shows a templated file as it's rendered. A template can't use
+`accept_remote`, as the host's version can't be written back into it.
+
 ## Directories
 
 `directories` makes directories, before any files are written. Each has an

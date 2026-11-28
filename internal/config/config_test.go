@@ -1542,6 +1542,42 @@ files:
 	assert.Equal(t, Perms{Owner: "root", Group: "root", Mode: 0o640}, byPath["/etc/key"].Perms)
 }
 
+func TestHostConfig_templatedFiles(t *testing.T) {
+	c, err := newTestRepo(
+		t,
+		map[string]string{
+			"hosts.d/hosts.yml": `
+alpha:
+  roles: {b: , a: , list: }
+  snippets:
+    apps: [host-app]
+`,
+			"roles/a/role.yml": "snippets:\n  apps: [a-one, a-two]\n  other: [x]\n",
+			"roles/b/role.yml": "snippets:\n  apps: [b-one]\n",
+			"roles/list/role.yml": `
+files:
+  - path: /etc/apps.yml
+    source: apps.yml.tmpl
+    template: true
+  - path: /etc/empty
+    content: "{{range snippets \"missing\"}}{{.}}{{end}}"
+    template: true
+  - path: /etc/plain
+    content: "{{.Host}}"
+`,
+			"roles/list/files/apps.yml.tmpl": "# {{.Host}}\n{{range snippets \"apps\"}}- {{.}}\n{{end}}",
+		},
+	).open(t).HostConfig("alpha", "debian")
+	require.NoError(t, err)
+	byPath := map[string]string{}
+	for _, f := range c.Files {
+		byPath[f.Path] = f.Data
+	}
+	assert.Equal(t, "# alpha\n- a-one\n- a-two\n- b-one\n- host-app\n", byPath["/etc/apps.yml"])
+	assert.Empty(t, byPath["/etc/empty"])
+	assert.Equal(t, "{{.Host}}", byPath["/etc/plain"])
+}
+
 func TestHostConfig_blockScalarFiles(t *testing.T) {
 	tests := []struct {
 		indicator string
@@ -1640,6 +1676,31 @@ func TestHostConfig_fileErrors(t *testing.T) {
 				"roles/b/role.yml":    "",
 			},
 			"accept_remote needs a source that isn't encrypted",
+		},
+		{
+			"accepting remote changes to a template",
+			map[string]string{
+				"roles/a/role.yml": "files: [{path: /etc/x, source: x, template: true, accept_remote: true}]\n",
+				"roles/a/files/x":  "",
+				"roles/b/role.yml": "",
+			},
+			"accept_remote can't be used with template",
+		},
+		{
+			"template that doesn't parse",
+			map[string]string{
+				"roles/a/role.yml": "files: [{path: /etc/x, content: \"{{range}}\", template: true}]\n",
+				"roles/b/role.yml": "",
+			},
+			"template: /etc/x:1:",
+		},
+		{
+			"template field that doesn't exist",
+			map[string]string{
+				"roles/a/role.yml": "files: [{path: /etc/x, content: \"{{.Nope}}\", template: true}]\n",
+				"roles/b/role.yml": "",
+			},
+			"can't evaluate field Nope",
 		},
 		{
 			"missing source",
