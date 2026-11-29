@@ -212,6 +212,10 @@ type Disowned struct {
 	// limits it to those that are empty. Pruning never removes one that
 	// isn't.
 	Dirs bool `json:"dirs,omitempty"`
+	// Checkouts makes Records a record of git checkouts, from
+	// CheckoutRecordIn, and limits it, and Paths, to directories that hold
+	// one. Pruning removes the whole checkout.
+	Checkouts bool `json:"checkouts,omitempty"`
 	// Notify is applied after each item is pruned, e.g. to reload a service
 	// that read it.
 	Notify ResourceList `json:"notify,omitempty"`

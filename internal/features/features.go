@@ -55,7 +55,6 @@ func Resources(h Host) (host.ResourceList, error) {
 		ntp,
 		vim,
 		users,
-		zsh,
 		sudoers,
 		pamRSSH,
 		loginMessages,
@@ -68,8 +67,10 @@ func Resources(h Host) (host.ResourceList, error) {
 		certs,
 		stacks,
 		backups,
-		// Before the files that may go in them.
+		// Before the files and checkouts that may go in them.
 		directories,
+		// After the packages and accounts they may need.
+		checkouts,
 		// After the packages and accounts they may be for.
 		files,
 		// After the accounts it's for.
@@ -275,6 +276,44 @@ func directories(h Host) ([]host.Resource, error) {
 	return rs, nil
 }
 
+// checkoutsRecords holds the records of the checkouts in the checkouts
+// setting, so that prune finds those nothing declares any more.
+const checkoutsRecords = host.WrittenDir + "/checkouts"
+
+// ohMyZshPath is where the zsh module sensible had kept oh-my-zsh, which
+// prune still offers to remove once nothing declares it.
+const ohMyZshPath = "/usr/share/oh-my-zsh"
+
+// checkouts keeps the git repositories roles give at their commits.
+func checkouts(h Host) ([]host.Resource, error) {
+	if len(h.Config.Checkouts) == 0 {
+		return nil, nil
+	}
+	rs := installPackages("git")
+	rs = append(
+		rs,
+		host.Dir{Path: host.WrittenDir, Owner: "root", Group: "root", Mode: 0o700},
+		host.Dir{Path: checkoutsRecords, Owner: "root", Group: "root", Mode: 0o700},
+	)
+	repos := slices.SortedFunc(
+		slices.Values(h.Config.Checkouts),
+		func(a, b config.CheckoutConfig) int { return strings.Compare(a.Path, b.Path) },
+	)
+	for _, c := range repos {
+		owner := c.Owner
+		if owner == "root" {
+			// git runs as the agent, as root, either way.
+			owner = ""
+		}
+		rs = append(
+			rs,
+			host.GitCheckout{Path: c.Path, Repo: c.Repo, Commit: c.Commit, Owner: owner},
+			host.CheckoutRecordIn(checkoutsRecords, c.Path),
+		)
+	}
+	return rs, nil
+}
+
 // filesRecords holds the records of the files in the files setting, apart
 // from features' own, so that prune finds those nothing declares any more.
 const filesRecords = host.WrittenDir + "/files"
@@ -388,14 +427,17 @@ func disowned(h Host) ([]host.Resource, error) {
 				sshdSocketRestart(h),
 			},
 		},
+		// Left by the zsh module sensible had.
 		host.Disowned{
 			Name:   "zsh",
 			Paths:  inHomes(".zshrc"),
 			Header: managedMark,
 		},
 		host.Disowned{
-			Name:  "oh-my-zsh",
-			Paths: []string{ohMyZshPath},
+			Name:      "checkouts",
+			Paths:     []string{ohMyZshPath},
+			Records:   checkoutsRecords,
+			Checkouts: true,
 		},
 		host.Disowned{
 			Name:   "pam_rssh",

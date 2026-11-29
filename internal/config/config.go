@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -183,7 +184,6 @@ type Config struct {
 	SSHD        *SSHDConfig                 `yaml:"sshd"`
 	Tailscale   *TailscaleConfig            `yaml:"tailscale"`
 	Firewall    *FirewallConfig             `yaml:"firewall"`
-	Zsh         *ZshConfig                  `yaml:"zsh"`
 	Docker      *DockerConfig               `yaml:"docker"`
 	Vim         *VimConfig                  `yaml:"vim"`
 	QuietLogin  *QuietLoginConfig           `yaml:"quiet_login"`
@@ -197,9 +197,11 @@ type Config struct {
 	Certs       map[string]CertConfig       `yaml:"certs"`
 	Remove      *RemoveConfig               `yaml:"remove"`
 	// Directories are made before Files, so files can go in them.
-	Directories []DirectoryConfig       `yaml:"directories"`
-	Files       []FileConfig            `yaml:"files"`
-	Services    map[string]ServiceState `yaml:"services"`
+	Directories []DirectoryConfig `yaml:"directories"`
+	Files       []FileConfig      `yaml:"files"`
+	// Checkouts are git repositories kept at a commit.
+	Checkouts []CheckoutConfig        `yaml:"checkouts"`
+	Services  map[string]ServiceState `yaml:"services"`
 	// UserServices are users' systemd user units, by user.
 	UserServices map[string]map[string]ServiceState `yaml:"user_services"`
 	Xfconf       []XfconfConfig                     `yaml:"xfconf"`
@@ -266,7 +268,7 @@ type UserConfig struct {
 	// Home defaults to /home/<name>, or /root. Changing it doesn't move the
 	// existing directory.
 	Home string `yaml:"home"`
-	// Shell is left alone if empty, unless zsh.users sets it.
+	// Shell is left alone if empty.
 	Shell string `yaml:"shell"`
 }
 
@@ -290,19 +292,6 @@ type FirewallConfig struct {
 	// Allow are ports or ranges with their protocol, e.g. "443/tcp" or
 	// "60000-61000/udp".
 	Allow Set `yaml:"allow"`
-}
-
-type ZshConfig struct {
-	// Users get zsh as their shell.
-	Users   Set `yaml:"users"`
-	Plugins Set `yaml:"plugins"`
-	// Theme is the oh-my-zsh theme, defaulting to agnoster.
-	Theme string `yaml:"theme"`
-	// Editor is $EDITOR, defaulting to vim.
-	Editor string `yaml:"editor"`
-	// PromptColours colours the host segment of each user's prompt. Only
-	// agnoster has one.
-	PromptColours map[string]string `yaml:"prompt_colours"`
 }
 
 type DockerConfig struct {
@@ -676,14 +665,32 @@ func (c *Config) reveal(keys *keyring) error {
 	return nil
 }
 
-// checkFilePaths rejects files and directories in node, the role's
-// settings, that the role or a role before it already declares. Roles may
-// declare the same directory with the same ownership and mode. written maps
-// each path to its role, and dirs maps each directory to its ownership and
-// mode.
-func checkFilePaths(role string, node ast.Node, written map[string]string, dirs map[string]Perms) error {
+// declaredPaths are the paths of the files, directories and checkouts the
+// roles merged so far declare.
+type declaredPaths struct {
+	// written maps each path to its role.
+	written map[string]string
+	// dirs maps each directory to its ownership and mode.
+	dirs      map[string]Perms
+	checkouts map[string]CheckoutConfig
+}
+
+func newDeclaredPaths() declaredPaths {
+	return declaredPaths{
+		written:   map[string]string{},
+		dirs:      map[string]Perms{},
+		checkouts: map[string]CheckoutConfig{},
+	}
+}
+
+// checkFilePaths rejects files, directories and checkouts in node, the
+// role's settings, that the role or a role before it already declares, and
+// adds the rest to paths. Roles may declare the same directory with the same
+// ownership and mode, and the same checkout.
+func checkFilePaths(role string, node ast.Node, paths declaredPaths) error {
 	var files []FileConfig
 	var directories []DirectoryConfig
+	var repos []CheckoutConfig
 	for _, v := range mappingValues(node) {
 		var err error
 		switch keyString(v.Key) {
@@ -691,6 +698,8 @@ func checkFilePaths(role string, node ast.Node, written map[string]string, dirs 
 			err = decode(context.Background(), merge(nil, v.Value), &files)
 		case "directories":
 			err = decode(context.Background(), merge(nil, v.Value), &directories)
+		case "checkouts":
+			err = decode(context.Background(), merge(nil, v.Value), &repos)
 		default:
 			continue
 		}
@@ -698,46 +707,123 @@ func checkFilePaths(role string, node ast.Node, written map[string]string, dirs 
 			return fmt.Errorf("role %s: %s: %w", role, keyString(v.Key), err)
 		}
 	}
-	check := func(key, path string) error {
-		if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-			return fmt.Errorf("role %s: %s: %q isn't a clean absolute path", role, key, path)
-		}
-		return nil
-	}
 	for _, d := range directories {
-		if err := check("directories", d.Path); err != nil {
+		if err := paths.addDir(role, d); err != nil {
 			return err
 		}
-		perms := d.withDefaults()
-		prev, ok := written[d.Path]
-		prevPerms, wasDir := dirs[d.Path]
-		switch {
-		case ok && !wasDir:
-			return fmt.Errorf("role %s: %s is declared as both a directory and a file", role, d.Path)
-		case ok && prev == role:
-			return fmt.Errorf("role %s declares %s more than once", role, d.Path)
-		case ok && prevPerms != perms:
-			return fmt.Errorf("roles %s and %s give %s different ownership or modes", prev, role, d.Path)
-		case ok:
-			continue
-		}
-		written[d.Path] = role
-		dirs[d.Path] = perms
 	}
 	for _, f := range files {
-		if err := check("files", f.Path); err != nil {
+		if err := paths.addFile(role, f); err != nil {
 			return err
 		}
-		if _, ok := dirs[f.Path]; ok {
-			return fmt.Errorf("role %s: %s is declared as both a directory and a file", role, f.Path)
+	}
+	for _, c := range repos {
+		if err := paths.addCheckout(role, c); err != nil {
+			return err
 		}
-		switch prev, ok := written[f.Path]; {
-		case ok && prev == role:
-			return fmt.Errorf("role %s writes %s more than once", role, f.Path)
-		case ok:
-			return fmt.Errorf("roles %s and %s both write %s", prev, role, f.Path)
-		}
-		written[f.Path] = role
+	}
+	return nil
+}
+
+func checkCleanPath(role, key, path string) error {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return fmt.Errorf("role %s: %s: %q isn't a clean absolute path", role, key, path)
+	}
+	return nil
+}
+
+// kindOf says what declares path.
+func (p declaredPaths) kindOf(path string) string {
+	if _, ok := p.checkouts[path]; ok {
+		return "checkout"
+	}
+	if _, ok := p.dirs[path]; ok {
+		return "directory"
+	}
+	return "file"
+}
+
+func (p declaredPaths) addDir(role string, d DirectoryConfig) error {
+	if err := checkCleanPath(role, "directories", d.Path); err != nil {
+		return err
+	}
+	perms := d.withDefaults()
+	prev, ok := p.written[d.Path]
+	prevPerms, wasDir := p.dirs[d.Path]
+	switch {
+	case ok && !wasDir:
+		return fmt.Errorf("role %s: %s is declared as both a directory and a %s", role, d.Path, p.kindOf(d.Path))
+	case ok && prev == role:
+		return fmt.Errorf("role %s declares %s more than once", role, d.Path)
+	case ok && prevPerms != perms:
+		return fmt.Errorf("roles %s and %s give %s different ownership or modes", prev, role, d.Path)
+	case ok:
+		return nil
+	}
+	p.written[d.Path] = role
+	p.dirs[d.Path] = perms
+	return nil
+}
+
+func (p declaredPaths) addFile(role string, f FileConfig) error {
+	if err := checkCleanPath(role, "files", f.Path); err != nil {
+		return err
+	}
+	prev, ok := p.written[f.Path]
+	switch kind := p.kindOf(f.Path); {
+	case ok && kind != "file":
+		return fmt.Errorf("role %s: %s is declared as both a %s and a file", role, f.Path, kind)
+	case ok && prev == role:
+		return fmt.Errorf("role %s writes %s more than once", role, f.Path)
+	case ok:
+		return fmt.Errorf("roles %s and %s both write %s", prev, role, f.Path)
+	}
+	p.written[f.Path] = role
+	return nil
+}
+
+func (p declaredPaths) addCheckout(role string, c CheckoutConfig) error {
+	if err := checkCleanPath(role, "checkouts", c.Path); err != nil {
+		return err
+	}
+	if err := c.validate(); err != nil {
+		return fmt.Errorf("role %s: checkouts: %s: %w", role, c.Path, err)
+	}
+	prev, ok := p.written[c.Path]
+	prevCheckout, wasCheckout := p.checkouts[c.Path]
+	switch {
+	case ok && !wasCheckout:
+		return fmt.Errorf("role %s: %s is declared as both a checkout and a %s", role, c.Path, p.kindOf(c.Path))
+	case ok && prev == role:
+		return fmt.Errorf("role %s declares %s more than once", role, c.Path)
+	case ok && prevCheckout != c:
+		return fmt.Errorf("roles %s and %s give %s different checkouts", prev, role, c.Path)
+	case ok:
+		return nil
+	}
+	p.written[c.Path] = role
+	p.checkouts[c.Path] = c
+	return nil
+}
+
+// CheckoutConfig is a git repository kept checked out at a commit.
+type CheckoutConfig struct {
+	Path string `yaml:"path"`
+	Repo string `yaml:"repo"`
+	// Commit is a full hash.
+	Commit string `yaml:"commit"`
+	// Owner runs git and owns the checkout. Empty means root.
+	Owner string `yaml:"owner"`
+}
+
+var commitHash = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
+func (c CheckoutConfig) validate() error {
+	switch {
+	case c.Repo == "":
+		return errors.New("needs a repo")
+	case !commitHash.MatchString(c.Commit):
+		return fmt.Errorf("commit must be a full hash, not %q", c.Commit)
 	}
 	return nil
 }

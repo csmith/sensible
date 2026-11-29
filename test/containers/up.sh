@@ -72,8 +72,6 @@ deb1:
     sshd:
     rssh:
     zsh:
-      prompt_colours:
-        chris: yellow
 YAML
 cat > "$work/config/hosts.d/arch1.yml" <<YAML
 arch1:

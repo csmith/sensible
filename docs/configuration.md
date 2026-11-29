@@ -47,9 +47,9 @@ web1:
     - ssh-ed25519 AAAA...
   roles:
     base:
-    zsh:
-      prompt_colours:
-        chris: yellow
+    tailscale:
+      settings:
+        accept-routes: true
 ```
 
 - `address` is where to reach the host, optionally with a port. The machine
@@ -74,13 +74,14 @@ a hand-written host file.
 A role's `role.yml` holds the settings it configures, grouped by module.
 Each module is documented on its own page:
 
-- [Accounts and access](accounts.md): `users`, `sudoers`, `sshd`, `pam_rssh`,
-  `zsh` and `xfconf`
+- [Accounts and access](accounts.md): `users`, `sudoers`, `sshd`, `pam_rssh`
+  and `xfconf`
 - [Software](software.md): `packages`, `apt_repos`, `pacman_repos`, `aur`,
   `docker` and `tailscale`
 - [System](system.md): `hostname`, `timezone`, `locale`, `ntp`, `quiet_login`,
   `vim`, `services`, `user_services`, `jobs`, `firewall` and `remove`
-- [Files](files.md): `files`, `snippets`, `directories` and `leftovers`
+- [Files](files.md): `files`, `snippets`, `directories`, `checkouts` and
+  `leftovers`
 - [Compose stacks](stacks.md): the role's `docker-compose.yml`, `compose` and
   `migrations`
 - [Backups](backups.md): `backups` and `restic`
@@ -100,30 +101,27 @@ A role declares its parameters, with defaults, under `params`, and uses them
 with `!param`. A host sets them under the role in `hosts.d`:
 
 ```yaml
-# roles/zsh/role.yml
+# roles/tailscale/role.yml
 params:
-  users: [chris, root]
-  prompt_colours:
-    chris: white
-    root: red
+  settings:
+    ssh: true
+    accept-routes: false
 
-zsh:
-  users: !param users
-  editor: nvim
-  prompt_colours: !param prompt_colours
+tailscale:
+  settings: !param settings
 ```
 
 ```yaml
 # hosts.d/web1.yml
 web1:
   roles:
-    zsh:
-      prompt_colours:
-        chris: yellow
+    tailscale:
+      settings:
+        accept-routes: true
 ```
 
-A mapping the host sets is merged over the default, so `root` keeps its
-colour above. A list the host sets replaces the default. Setting a parameter
+A mapping the host sets is merged over the default, so `ssh` keeps its
+value above. A list the host sets replaces the default. Setting a parameter
 the role doesn't declare is an error, and a `!param` whose value is null drops
 the key or list item it's in.
 

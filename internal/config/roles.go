@@ -38,8 +38,7 @@ func (r *Repo) HostConfig(name, osFamily string) (Config, error) {
 	var merged ast.Node
 	expansions := map[string]expansion{}
 	set := map[string]setBy{}
-	written := map[string]string{}
-	dirs := map[string]Perms{}
+	paths := newDeclaredPaths()
 	secretRoles := map[string]string{}
 	for _, role := range slices.Sorted(maps.Keys(roles)) {
 		e, err := r.expandRole(names, role, osFamily, roles[role])
@@ -55,7 +54,7 @@ func (r *Repo) HostConfig(name, osFamily string) (Config, error) {
 		if err := checkConflicts("role "+role, e.node, set); err != nil {
 			return Config{}, fmt.Errorf("%s: %w", name, err)
 		}
-		if err := checkFilePaths(role, e.node, written, dirs); err != nil {
+		if err := checkFilePaths(role, e.node, paths); err != nil {
 			return Config{}, fmt.Errorf("%s: %w", name, err)
 		}
 		merged = merge(merged, e.node)
@@ -525,6 +524,9 @@ func (r *Repo) checkLayer(node ast.Node) error {
 	if err := checkStackTags(settings); err != nil {
 		return err
 	}
+	if err := checkRemoved(settings); err != nil {
+		return err
+	}
 	if err := decode(r.keys.context(), merge(nil, settings), &Config{}); err != nil {
 		return err
 	}
@@ -992,6 +994,23 @@ func isTag(node ast.Node, tag string) bool {
 
 func isNull(node ast.Node) bool {
 	return node == nil || node.Type() == ast.NullType
+}
+
+// removedModules says what replaces each module sensible no longer has.
+var removedModules = map[string]string{
+	"zsh": "install zsh with packages, set shells with users, write .zshrc with a templated file, " +
+		"and keep oh-my-zsh with checkouts",
+}
+
+// checkRemoved rejects settings that use a removed module, saying what
+// replaces it.
+func checkRemoved(settings ast.Node) error {
+	for _, v := range mappingValues(settings) {
+		if instead, ok := removedModules[keyString(v.Key)]; ok {
+			return fmt.Errorf("the %s module has been removed; %s", keyString(v.Key), instead)
+		}
+	}
+	return nil
 }
 
 type setBy struct {

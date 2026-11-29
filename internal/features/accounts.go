@@ -1,15 +1,12 @@
 package features
 
 import (
-	"cmp"
-	_ "embed"
 	"fmt"
 	"maps"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
-	"text/template"
 
 	"chameth.com/sensible/internal/host"
 )
@@ -50,84 +47,6 @@ func home(h Host, name string) string {
 	}
 	return "/home/" + name
 }
-
-const ohMyZshVersion = "17a2b4c3a5855524ad4772a17ada0dc474e2fdf3"
-
-const ohMyZshPath = "/usr/share/oh-my-zsh"
-
-const zshPath = "/usr/bin/zsh"
-
-const agnoster = "agnoster"
-
-func zsh(h Host) ([]host.Resource, error) {
-	c := h.Config.Zsh
-	if c == nil {
-		return nil, nil
-	}
-
-	theme := cmp.Or(c.Theme, agnoster)
-	if theme != agnoster && len(c.PromptColours) > 0 {
-		return nil, fmt.Errorf("zsh.prompt_colours needs the %s theme, not %s", agnoster, theme)
-	}
-
-	plugins := c.Plugins
-	if h.Facts.OSFamily == archLinux {
-		plugins = append(slices.Clone(plugins), "archlinux")
-	}
-
-	rs := installPackages("zsh", "git")
-	// Shared by every account, and owned by root so they can't change it.
-	rs = append(
-		rs,
-		host.GitCheckout{Path: ohMyZshPath, Repo: "https://github.com/ohmyzsh/ohmyzsh.git", Commit: ohMyZshVersion},
-	)
-	for _, name := range c.Users {
-		if s := h.Config.Users[name].Shell; s != "" && s != zshPath {
-			return nil, fmt.Errorf("users.%s.shell is %s, but zsh.users sets it to %s", name, s, zshPath)
-		}
-		rs = append(rs, host.User{Name: name, Shell: zshPath})
-	}
-	for _, name := range c.Users {
-		var b strings.Builder
-		err := zshrcTemplate.Execute(
-			&b,
-			zshrc{
-				Theme:        theme,
-				Editor:       cmp.Or(c.Editor, "vim"),
-				Plugins:      plugins,
-				PromptColour: c.PromptColours[name],
-			},
-		)
-		if err != nil {
-			return nil, err
-		}
-		rs = append(
-			rs,
-			host.File{
-				Path:    home(h, name) + "/.zshrc",
-				Content: b.String(),
-				Owner:   name,
-				Mode:    0o644,
-			},
-		)
-	}
-	return rs, nil
-}
-
-type zshrc struct {
-	Theme   string
-	Editor  string
-	Plugins []string
-	// PromptColour colours the host segment of the prompt.
-	PromptColour string
-}
-
-//go:embed zshrc.tmpl
-var zshrcSource string
-
-var zshrcTemplate = template.Must(
-	template.New("zshrc").Funcs(template.FuncMap{"quote": shellQuote, "join": strings.Join}).Parse(zshrcSource),
-)
 
 var shellSafe = regexp.MustCompile(`^[\w@%+=:,./-]+$`)
 

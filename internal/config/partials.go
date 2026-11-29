@@ -616,6 +616,9 @@ func (r *Repo) partialSettings(role, file string, values map[string]ast.Node) (a
 	if err := checkStackTags(settings); err != nil {
 		return nil, err
 	}
+	if err := checkRemoved(settings); err != nil {
+		return nil, err
+	}
 	volumePath := func(tag *ast.TagNode) (string, error) { return r.volumePath(role, tag) }
 	if err := resolveTags(filled, volumeTag, volumePath); err != nil {
 		return nil, err

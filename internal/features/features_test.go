@@ -48,10 +48,12 @@ func testHost(osFamily string) Host {
 			Tailscale: &config.TailscaleConfig{
 				Settings: map[string]string{"advertise-exit-node": "true"},
 			},
-			Zsh: &config.ZshConfig{
-				Users:         []string{"alice"},
-				Plugins:       []string{"git"},
-				PromptColours: map[string]string{"alice": "blue"},
+			Checkouts: []config.CheckoutConfig{
+				{
+					Path:   ohMyZshPath,
+					Repo:   "https://github.com/ohmyzsh/ohmyzsh.git",
+					Commit: "17a2b4c3a5855524ad4772a17ada0dc474e2fdf3",
+				},
 			},
 			Docker: &config.DockerConfig{
 				Users: []string{"alice"},
@@ -135,9 +137,6 @@ func TestResources_order(t *testing.T) {
 				"service:systemd-timesyncd",
 				"symlink:/usr/local/bin/vi",
 				"user:alice",
-				"package:zsh",
-				"user:alice",
-				"file:/home/alice/.zshrc",
 				"file:/etc/sudoers.d/000-alice",
 				"aur:pam_rssh",
 				"file:/etc/sudoers.keys",
@@ -154,6 +153,7 @@ func TestResources_order(t *testing.T) {
 				"compose:/srv/compose/web",
 				"compose-projects:/srv/compose",
 				"docker-networks",
+				"git:" + ohMyZshPath,
 				"file:/etc/systemd/system/sensible-prune.service",
 				"file:/etc/systemd/system/sensible-prune.timer",
 				"command:reload systemd units",
@@ -180,7 +180,6 @@ func TestResources_order(t *testing.T) {
 				"service:systemd-timesyncd",
 				"package:vim",
 				"user:alice",
-				"file:/home/alice/.zshrc",
 				"file:/etc/sudoers.d/000-alice",
 				"package:pam-rssh",
 				"file:/etc/ssh/sshd_config.d/10-sensible.conf",
@@ -193,6 +192,7 @@ func TestResources_order(t *testing.T) {
 				"compose:/srv/compose/web",
 				"compose-projects:/srv/compose",
 				"docker-networks",
+				"git:" + ohMyZshPath,
 				"file:/etc/systemd/system/sensible-prune.service",
 				"file:/etc/systemd/system/sensible-prune.timer",
 				"command:reload systemd units",
@@ -593,9 +593,10 @@ func TestResources_featuresTurnOff(t *testing.T) {
 			absent: []string{"package:tailscale", "tailscale-set"},
 		},
 		{
-			name:   "no zsh",
-			modify: func(h *Host) { h.Config.Zsh = nil },
-			absent: []string{"git:" + ohMyZshPath, "package:zsh"},
+			name:    "no checkouts",
+			modify:  func(h *Host) { h.Config.Checkouts = nil },
+			absent:  []string{"git:" + ohMyZshPath, "file:" + checkoutsRecords + "/%2Fusr%2Fshare%2Foh-my-zsh"},
+			present: []string{"disowned:checkouts"},
 		},
 		{
 			name:   "no vim",
@@ -1322,71 +1323,6 @@ func TestResources_pamRSSHOffRemovesOnlyItsLine(t *testing.T) {
 	}
 }
 
-func TestResources_zshrc(t *testing.T) {
-	tests := []struct {
-		name     string
-		osFamily string
-		colour   string
-		want     []string
-	}{
-		{
-			name:     "arch",
-			osFamily: archLinux,
-			colour:   "208",
-			want:     []string{"plugins=(git archlinux)\n", "  prompt_segment 208 black %m\n"},
-		},
-		{
-			name:     "debian with a colour needing quotes",
-			osFamily: debian,
-			colour:   "it's red",
-			want:     []string{"plugins=(git)\n", `  prompt_segment 'it'"'"'s red' black %m` + "\n"},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(
-			tt.name,
-			func(t *testing.T) {
-				h := testHost(tt.osFamily)
-				h.Config.AUR.Packages = nil
-				h.Config.Zsh.PromptColours["alice"] = tt.colour
-				rs, err := Resources(h)
-				require.NoError(t, err)
-				f, ok := find[host.File](rs, "file:/home/alice/.zshrc")
-				require.True(t, ok)
-				assert.Equal(t, "alice", f.Owner)
-				for _, w := range tt.want {
-					assert.Contains(t, f.Content, w)
-				}
-				assert.Contains(t, f.Content, "ZSH_THEME=agnoster\n")
-				assert.Contains(t, f.Content, "export EDITOR=vim\n")
-			},
-		)
-	}
-}
-
-func TestResources_zshrcOtherTheme(t *testing.T) {
-	h := testHost(debian)
-	h.Config.AUR = nil
-	h.Config.Zsh.Theme = "robbyrussell"
-	h.Config.Zsh.Editor = "code --wait"
-	h.Config.Zsh.PromptColours = nil
-	rs, err := Resources(h)
-	require.NoError(t, err)
-	f, ok := find[host.File](rs, "file:/home/alice/.zshrc")
-	require.True(t, ok)
-	assert.Contains(t, f.Content, "ZSH_THEME=robbyrussell\n")
-	assert.Contains(t, f.Content, "export EDITOR='code --wait'\n")
-	assert.NotContains(t, f.Content, "prompt_")
-}
-
-func TestResources_zshPromptColoursNeedAgnoster(t *testing.T) {
-	h := testHost(debian)
-	h.Config.AUR = nil
-	h.Config.Zsh.Theme = "robbyrussell"
-	_, err := Resources(h)
-	assert.ErrorContains(t, err, "zsh.prompt_colours needs the agnoster theme, not robbyrussell")
-}
-
 func TestAccessFiles(t *testing.T) {
 	files := AccessFiles("ssh-ed25519 AAAA key")
 	require.Len(t, files, 3)
@@ -1439,22 +1375,6 @@ func TestResources_declaresAccessPackages(t *testing.T) {
 	}
 }
 
-func TestResources_zshSetsShells(t *testing.T) {
-	h := testHost(debian)
-	h.Config.AUR = nil
-	h.Config.Zsh.Users = []string{"alice", "carol"}
-	rs, err := Resources(h)
-	require.NoError(t, err)
-
-	var shells []string
-	for _, r := range rs {
-		if u, ok := r.(host.User); ok && u.Shell == "/usr/bin/zsh" {
-			shells = append(shells, u.Name+" "+u.Shell)
-		}
-	}
-	assert.Equal(t, []string{"alice /usr/bin/zsh", "carol /usr/bin/zsh"}, shells)
-}
-
 func TestResources_loginMessagesOnlyHiddenWhenQuiet(t *testing.T) {
 	for _, quiet := range []bool{true, false} {
 		h := testHost(debian)
@@ -1478,8 +1398,7 @@ func TestResources_loginMessagesOnlyHiddenWhenQuiet(t *testing.T) {
 
 func TestResources_onlyConfiguredUsersAreManaged(t *testing.T) {
 	h := testHost(archLinux)
-	h.Config.Zsh.Users = []string{"alice", "carol"}
-	h.Config.Docker.Users = []string{"dave"}
+	h.Config.Docker.Users = []string{"alice", "carol", "dave"}
 	rs, err := Resources(h)
 	require.NoError(t, err)
 
@@ -1502,7 +1421,6 @@ func TestResources_accountFilesInHome(t *testing.T) {
 	h := testHost(debian)
 	h.Config.AUR = nil
 	h.Config.Users["git"] = config.UserConfig{Home: "/var/lib/git"}
-	h.Config.Zsh.Users = []string{"carol", "git", "root"}
 	h.Config.SSHD.AuthorizedKeys = map[string]config.Set{
 		"carol": {"ssh-ed25519 AAAA carol"},
 		"git":   {"ssh-ed25519 AAAA git"},
@@ -1512,12 +1430,11 @@ func TestResources_accountFilesInHome(t *testing.T) {
 	require.NoError(t, err)
 
 	for name, home := range map[string]string{"carol": "/home/carol", "git": "/var/lib/git", "root": "/root"} {
-		for _, id := range []string{"file:" + home + "/.zshrc", "file:" + home + "/.ssh/authorized_keys"} {
-			f, ok := find[host.File](rs, id)
-			require.True(t, ok, id)
-			assert.Equal(t, name, f.Owner, id)
-			assert.Empty(t, f.Group, id)
-		}
+		id := "file:" + home + "/.ssh/authorized_keys"
+		f, ok := find[host.File](rs, id)
+		require.True(t, ok, id)
+		assert.Equal(t, name, f.Owner, id)
+		assert.Empty(t, f.Group, id)
 		d, ok := find[host.Dir](rs, "dir:"+home+"/.ssh")
 		require.True(t, ok, home)
 		assert.Equal(t, name, d.Owner)
@@ -1554,11 +1471,6 @@ func TestResources_userErrors(t *testing.T) {
 			config.UserConfig{Shell: "/bin/../bin/sh"},
 			"users.alice.shell must be an absolute path",
 		},
-		{
-			"shell zsh would change",
-			config.UserConfig{Shell: "/bin/bash"},
-			"users.alice.shell is /bin/bash, but zsh.users sets it to /usr/bin/zsh",
-		},
 	}
 	for _, tt := range tests {
 		t.Run(
@@ -1572,14 +1484,6 @@ func TestResources_userErrors(t *testing.T) {
 			},
 		)
 	}
-}
-
-func TestResources_zshUserMayAlsoSetZsh(t *testing.T) {
-	h := testHost(debian)
-	h.Config.AUR = nil
-	h.Config.Users["alice"] = config.UserConfig{Shell: "/usr/bin/zsh"}
-	_, err := Resources(h)
-	assert.NoError(t, err)
 }
 
 func TestResources_hostname(t *testing.T) {
@@ -2024,10 +1928,8 @@ func TestResources_disownedMatchWhatFeaturesWrite(t *testing.T) {
 				}
 				h.Config.Docker.Daemon = map[string]any{"log-driver": "local"}
 				h.Config.Docker.Auths = map[string]string{"registry.example.com": "YTph"}
-				h.Config.Zsh.Users = append(h.Config.Zsh.Users, "root")
 				h.Config.SSHD.AuthorizedKeys["root"] = config.Set{"ssh-ed25519 AAAA root"}
 				h.Config.Users["git"] = config.UserConfig{Home: "/var/lib/git"}
-				h.Config.Zsh.Users = append(h.Config.Zsh.Users, "git")
 				h.Config.SSHD.AuthorizedKeys["git"] = config.Set{"ssh-ed25519 AAAA git"}
 				rs, err := Resources(h)
 				require.NoError(t, err)
@@ -2038,6 +1940,10 @@ func TestResources_disownedMatchWhatFeaturesWrite(t *testing.T) {
 				require.True(t, ok)
 				assert.Contains(t, zsh.Paths, "/var/lib/git/.zshrc")
 				for _, d := range disowned {
+					if d.Name == "zsh" {
+						// Left by the zsh module sensible had, so nothing writes them.
+						continue
+					}
 					for _, pattern := range d.Paths {
 						assertWritten(t, rs, d, pattern)
 					}
@@ -2130,6 +2036,10 @@ func assertWritten(t *testing.T, rs host.ResourceList, d host.Disowned, pattern 
 		}
 		if l, ok := r.(host.Symlink); ok && d.Target != "" {
 			assert.Equal(t, d.Target, l.Target)
+		}
+		if g, ok := r.(host.GitCheckout); ok && d.Records != "" {
+			assert.True(t, d.Checkouts, "%s is a checkout", p)
+			assert.Contains(t, rs, host.CheckoutRecordIn(d.Records, g.Path), "%s isn't recorded", p)
 		}
 		if l, ok := r.(host.Symlink); ok && d.Records != "" {
 			assert.Contains(t, rs, host.SymlinkRecordIn(d.Records, l.Path, l.Target), "%s isn't recorded", p)

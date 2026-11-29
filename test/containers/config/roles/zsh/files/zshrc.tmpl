@@ -1,0 +1,20 @@
+# Managed by sensible. Local changes will be overwritten; put them in
+# ~/.zshrc.local instead.
+path=(~/.bin(N/) $path)
+export EDITOR=vim
+
+export ZSH=/usr/share/oh-my-zsh
+# $ZSH isn't writable, and sensible updates it.
+ZSH_CACHE_DIR=~/.cache/oh-my-zsh
+zstyle ':omz:update' mode disabled
+
+ZSH_THEME=agnoster
+HYPHEN_INSENSITIVE=true
+plugins=({{ range snippets "zsh-plugins" }}{{ . }} {{ end }})
+
+source $ZSH/oh-my-zsh.sh
+
+# Not `[[ ]] && source`, which would leave the first prompt showing a failure.
+if [[ -r ~/.zshrc.local ]]; then
+  source ~/.zshrc.local
+fi

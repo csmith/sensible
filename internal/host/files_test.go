@@ -704,6 +704,49 @@ func TestDisowned_DirsFindsEmptyDirectories(t *testing.T) {
 	assert.True(t, sys.exists("/srv/full/data"))
 }
 
+func TestDisowned_CheckoutsFindsCheckouts(t *testing.T) {
+	sys := newTestSys(t)
+	const dir = WrittenDir + "/checkouts"
+	for _, path := range []string{"/srv/old", "/srv/declared", "/srv/gone", "/srv/replaced"} {
+		record := CheckoutRecordIn(dir, path)
+		sys.write(path+"/.git/HEAD", "")
+		sys.write(record.Path, record.Content)
+	}
+	require.NoError(t, os.RemoveAll(sys.path("/srv/gone")))
+	require.NoError(t, os.RemoveAll(sys.path("/srv/replaced")))
+	sys.write("/srv/replaced", "a file now")
+	// Listed by path, as the zsh module's checkout was, with no record.
+	sys.write("/usr/share/oh-my-zsh/.git/HEAD", "")
+	sys.write("/usr/share/oh-my-zsh/oh-my-zsh.sh", "")
+	r := Disowned{
+		Name:      "checkouts",
+		Paths:     []string{"/usr/share/oh-my-zsh", "/srv/plain"},
+		Records:   dir,
+		Checkouts: true,
+	}
+	require.NoError(t, sys.MkdirAll("/srv/plain", 0o755))
+	st := newRunState()
+	st.declare(GitCheckout{Path: "/srv/declared"})
+	ctx := withRunState(context.Background(), st)
+
+	got, err := r.Leftovers(ctx, sys)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"/usr/share/oh-my-zsh", "/srv/old"}, got)
+
+	change, err := r.Check(ctx, sys)
+	require.NoError(t, err)
+	assert.Contains(t, change.Diff, "forget record of /srv/gone\nforget record of /srv/replaced\n")
+	require.NoError(t, r.Apply(ctx, sys))
+	assert.True(t, sys.exists(recordPath(dir, "/srv/old")))
+	assert.False(t, sys.exists(recordPath(dir, "/srv/gone")))
+
+	require.NoError(t, r.Prune(ctx, sys, "/srv/old"))
+	assert.False(t, sys.exists("/srv/old"))
+	assert.False(t, sys.exists(recordPath(dir, "/srv/old")))
+	require.NoError(t, r.Prune(ctx, sys, "/usr/share/oh-my-zsh"))
+	assert.False(t, sys.exists("/usr/share/oh-my-zsh"))
+}
+
 func TestFile_CarriesContentThatIsNotUTF8(t *testing.T) {
 	for _, content := range []string{"text\n", "\x7fELF\x00\xff\xfe"} {
 		data, err := json.Marshal(ResourceList{

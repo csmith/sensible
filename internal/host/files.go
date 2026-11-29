@@ -349,7 +349,7 @@ func (r Disowned) staleRecords(ctx context.Context, sys Sys) ([]string, error) {
 		case errors.Is(err, fs.ErrNotExist):
 		case err != nil:
 			return nil, err
-		case r.Dirs:
+		case r.Dirs || r.Checkouts:
 			ok = info.IsDir()
 		case info.IsRegular() || info.IsSymlink():
 			if ok, err = isRecorded(sys, r.recordPath(path), path); err != nil {
@@ -386,7 +386,7 @@ func (r Disowned) recordPath(path string) string {
 }
 
 func (r Disowned) matches(sys Sys, path string) (bool, error) {
-	if r.Header == "" && r.Target == "" && r.Records == "" {
+	if r.Header == "" && r.Target == "" && r.Records == "" && !r.Checkouts {
 		return true, nil
 	}
 	info, err := sys.Lstat(path)
@@ -394,6 +394,15 @@ func (r Disowned) matches(sys Sys, path string) (bool, error) {
 		return false, err
 	}
 	switch {
+	case r.Checkouts:
+		if !info.IsDir() {
+			return false, nil
+		}
+		_, err := sys.Lstat(filepath.Join(path, ".git"))
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return err == nil, err
 	case r.Dirs:
 		if !info.IsDir() {
 			return false, nil
@@ -515,6 +524,12 @@ func SymlinkRecordIn(dir, path, target string) File {
 // DirRecordIn records the directory at path in dir, for a Disowned with
 // Records and Dirs, which must exist.
 func DirRecordIn(dir, path string) File {
+	return WrittenRecordIn(dir, File{Path: path})
+}
+
+// CheckoutRecordIn records the GitCheckout at path in dir, for a Disowned
+// with Records and Checkouts, which must exist.
+func CheckoutRecordIn(dir, path string) File {
 	return WrittenRecordIn(dir, File{Path: path})
 }
 

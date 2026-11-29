@@ -68,11 +68,11 @@ func TestHostConfig_mergesRoles(t *testing.T) {
 alpha:
   roles:
     base:
-    zsh: {users: [chris], prompt_colours: {chris: green}}
+    shell: {users: [chris], settings: {Banner: /etc/issue.net}}
     tailscale: {relay_port: 40000}
 beta:
   roles:
-    zsh:
+    shell:
     tailscale:
 `,
 			"roles/base/role.yml": `
@@ -81,22 +81,23 @@ packages:
 users:
   chris: {groups: [wheel]}
 `,
-			"roles/zsh/role.yml": `
+			"roles/shell/role.yml": `
 params:
   users: [chris, root]
-  prompt_colours: {chris: white, root: red}
-zsh:
+  settings: {Banner: none, MaxSessions: "4"}
+docker:
   users: !param users
-  prompt_colours: !param prompt_colours
+sshd:
+  settings: !param settings
 `,
-			"roles/zsh/role.arch.yml": `
+			"roles/shell/role.arch.yml": `
 packages:
   install: [vim]
   remove: [autojump-rs]
 aur:
   packages: [autojump-rs-bin]
 `,
-			"roles/zsh/role.debian.yml": "packages:\n  install: [autojump]\n",
+			"roles/shell/role.debian.yml": "packages:\n  install: [autojump]\n",
 			"roles/tailscale/role.yml": `
 params:
   relay_port: ~
@@ -122,17 +123,17 @@ tailscale:
 		},
 		c.Users,
 	)
-	assert.Equal(t, Set{"chris"}, c.Zsh.Users)
-	assert.Equal(t, map[string]string{"chris": "green", "root": "red"}, c.Zsh.PromptColours)
+	assert.Equal(t, Set{"chris"}, c.Docker.Users)
+	assert.Equal(t, map[string]string{"Banner": "/etc/issue.net", "MaxSessions": "4"}, c.SSHD.Settings)
 	assert.Equal(t, map[string]string{"ssh": "true", "relay-server-port": "40000"}, c.Tailscale.Settings)
-	assert.Nil(t, c.SSHD)
-	assert.Nil(t, c.Docker)
+	assert.Nil(t, c.Firewall)
+	assert.Nil(t, c.Vim)
 
 	c, err = r.HostConfig("beta", "debian")
 	require.NoError(t, err)
 	assert.Equal(t, Set{"autojump"}, c.Packages.Install)
 	assert.Nil(t, c.AUR)
-	assert.Equal(t, Set{"chris", "root"}, c.Zsh.Users)
+	assert.Equal(t, Set{"chris", "root"}, c.Docker.Users)
 	assert.Equal(t, map[string]string{"ssh": "true"}, c.Tailscale.Settings)
 }
 
@@ -358,8 +359,8 @@ packages:
 users:
   chris: {groups: [wheel]}
   root: {}
-zsh:
-  prompt_colours: !param colours
+sshd:
+  settings: !param colours
 `,
 			"roles/base/role.debian.yml": `
 packages:
@@ -380,7 +381,7 @@ users: !replace
 		},
 		c.Users,
 	)
-	assert.Equal(t, map[string]string{"chris": "green"}, c.Zsh.PromptColours)
+	assert.Equal(t, map[string]string{"chris": "green"}, c.SSHD.Settings)
 }
 
 func TestHostConfig_dockerDaemon(t *testing.T) {
@@ -906,7 +907,7 @@ func TestOpen_mergesFragments(t *testing.T) {
 			"hosts.d/alpha.state.yml":   "alpha:\n  host_keys: [" + k1.String() + ", " + k2.String() + "]\n",
 			"hosts.d/everything.yml":    "alpha:\n  address: a\ngamma:\n  address: g\n",
 			"roles/base/role.yml":       "",
-			"roles/zsh/role.yml":        "params:\n  colours: {}\nzsh:\n  prompt_colours: !param colours\n",
+			"roles/zsh/role.yml":        "params:\n  colours: {}\nsshd:\n  settings: !param colours\n",
 			"roles/zsh/role.debian.yml": "",
 		},
 	).open(t).Inventory()
@@ -1969,6 +1970,105 @@ func TestHostConfig_directoryErrors(t *testing.T) {
 			},
 		)
 	}
+}
+
+const testCommit = "17a2b4c3a5855524ad4772a17ada0dc474e2fdf3"
+
+func TestHostConfig_checkouts(t *testing.T) {
+	checkout := "checkouts: [{path: /usr/share/oh-my-zsh, repo: https://example.com/omz.git, commit: " +
+		testCommit + "}]\n"
+	c, err := newTestRepo(
+		t,
+		map[string]string{
+			"hosts.d/hosts.yml": "alpha:\n  roles: {a: , b: }\n",
+			"roles/a/role.yml":  checkout,
+			// The same checkout from another role.
+			"roles/b/role.yml": checkout,
+		},
+	).open(t).HostConfig("alpha", "debian")
+
+	require.NoError(t, err)
+	want := CheckoutConfig{Path: "/usr/share/oh-my-zsh", Repo: "https://example.com/omz.git", Commit: testCommit}
+	assert.Equal(t, []CheckoutConfig{want, want}, c.Checkouts)
+}
+
+func TestHostConfig_checkoutErrors(t *testing.T) {
+	entry := func(fields string) string {
+		return "checkouts: [{path: /srv/x, repo: https://example.com/x.git, commit: " + testCommit + fields + "}]\n"
+	}
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{
+			"two roles giving a checkout different owners",
+			map[string]string{"roles/a/role.yml": entry(""), "roles/b/role.yml": entry(", owner: alice")},
+			"roles a and b give /srv/x different checkouts",
+		},
+		{
+			"a checkout that's also a file",
+			map[string]string{
+				"roles/a/role.yml": entry(""),
+				"roles/b/role.yml": "files: [{path: /srv/x, content: a}]\n",
+			},
+			"/srv/x is declared as both a checkout and a file",
+		},
+		{
+			"a directory that's also a checkout",
+			map[string]string{
+				"roles/a/role.yml": "directories: [{path: /srv/x}]\n",
+				"roles/b/role.yml": entry(""),
+			},
+			"/srv/x is declared as both a checkout and a directory",
+		},
+		{
+			"a checkout that's also a directory",
+			map[string]string{
+				"roles/a/role.yml": entry(""),
+				"roles/b/role.yml": "directories: [{path: /srv/x}]\n",
+			},
+			"/srv/x is declared as both a directory and a checkout",
+		},
+		{
+			"short commit",
+			map[string]string{
+				"roles/a/role.yml": "checkouts: [{path: /srv/x, repo: https://example.com/x.git, commit: 17a2b4c}]\n",
+				"roles/b/role.yml": "",
+			},
+			`checkouts: /srv/x: commit must be a full hash, not "17a2b4c"`,
+		},
+		{
+			"no repo",
+			map[string]string{
+				"roles/a/role.yml": "checkouts: [{path: /srv/x, commit: " + testCommit + "}]\n",
+				"roles/b/role.yml": "",
+			},
+			"checkouts: /srv/x: needs a repo",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(
+			tt.name,
+			func(t *testing.T) {
+				tt.files["hosts.d/hosts.yml"] = "alpha:\n  roles: {a: , b: }\n"
+				_, err := newTestRepo(t, tt.files).open(t).HostConfig("alpha", "debian")
+				assert.ErrorContains(t, err, tt.want)
+			},
+		)
+	}
+}
+
+func TestHostConfig_removedZshModule(t *testing.T) {
+	_, err := newTestRepo(
+		t,
+		map[string]string{
+			"hosts.d/hosts.yml":    "alpha:\n  roles: {shell: }\n",
+			"roles/shell/role.yml": "zsh:\n  users: [chris]\n",
+		},
+	).open(t).HostConfig("alpha", "debian")
+	require.ErrorContains(t, err, "role shell: ")
+	assert.ErrorContains(t, err, "the zsh module has been removed; install zsh with packages")
 }
 
 func TestOpen_filesDirectoryInComposeFiles(t *testing.T) {

@@ -5,3 +5,7 @@ packages:
 aur:
   packages:
     - autojump-rs-bin
+
+snippets:
+  zsh-plugins:
+    - archlinux

@@ -99,29 +99,6 @@ packages, for the releases and architectures it publishes them for. On Arch,
 it's built from the AUR. Removing `pam_rssh` takes the line out of PAM's sudo
 configuration, so sudo goes back to asking for a password.
 
-## Zsh
-
-`zsh` makes zsh the shell of its `users` and writes each one's `.zshrc`, with
-oh-my-zsh checked out at `/usr/share/oh-my-zsh` for them to share. `theme`
-defaults to agnoster, `editor` sets `$EDITOR` and defaults to vim, and
-`prompt_colours` colours the host segment of each user's prompt, which only
-agnoster has. On Arch, the `archlinux` plugin is always on.
-
-```yaml
-# roles/zsh/role.yml
-zsh:
-  users: [chris, root]
-  plugins: [git, docker]
-  editor: nvim
-  prompt_colours:
-    root: red
-```
-
-The `.zshrc` is overwritten on every change, so users put their own settings
-in `~/.zshrc.local`, which it sources. A user's `shell` under `users` can't
-disagree with `zsh.users`. Once a user leaves `zsh.users`, the `.zshrc`
-sensible wrote is left for prune.
-
 ## Xfce settings
 
 `xfconf` sets single Xfce settings for a user, leaving the rest of the

@@ -135,6 +135,25 @@ directories:
 Once nothing declares a directory, prune offers to remove it, but only while
 it's empty.
 
+## Checkouts
+
+`checkouts` keeps git repositories checked out at a commit. Each has an
+absolute `path`, the `repo` it's cloned from, a full `commit` hash, and an
+`owner`, root by default, who runs git and owns a new checkout. It's a
+shallow clone of that one commit, and local changes are discarded when the
+commit changes. git is installed for it. Roles can declare the same checkout
+only with the same settings.
+
+```yaml
+# roles/shell/role.yml
+checkouts:
+  - path: /usr/share/oh-my-zsh
+    repo: https://github.com/ohmyzsh/ohmyzsh.git
+    commit: 17a2b4c3a5855524ad4772a17ada0dc474e2fdf3
+```
+
+Once nothing declares a checkout, prune offers to remove it.
+
 ## Leftovers
 
 Apply warns about what sensible finds but didn't put there, such as files in

@@ -1,9 +1,21 @@
-params:
-  users:
-    - chris
-    - root
+packages:
+  install:
+    - zsh
+    - git
 
-  plugins:
+users:
+  chris:
+    shell: /usr/bin/zsh
+  root:
+    shell: /usr/bin/zsh
+
+checkouts:
+  - path: /usr/share/oh-my-zsh
+    repo: https://github.com/ohmyzsh/ohmyzsh.git
+    commit: 17a2b4c3a5855524ad4772a17ada0dc474e2fdf3
+
+snippets:
+  zsh-plugins:
     - git
     - autojump
     - docker
@@ -11,11 +23,13 @@ params:
     - extract
     - encode64
 
-  prompt_colours:
-    chris: white
-    root: red
-
-zsh:
-  users: !param users
-  plugins: !param plugins
-  prompt_colours: !param prompt_colours
+files:
+  - path: /home/chris/.zshrc
+    source: zshrc.tmpl
+    template: true
+    owner: chris
+    mode: 0644
+  - path: /root/.zshrc
+    source: zshrc.tmpl
+    template: true
+    mode: 0644
