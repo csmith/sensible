@@ -16,7 +16,7 @@ import (
 
 // serviceShow is how Service reads a unit's state, less the unit's name.
 const serviceShow = "systemctl show " +
-	"--property=LoadState,ActiveState,ConditionResult,ConditionTimestampMonotonic,TriggeredBy "
+	"--property=LoadState,ActiveState,ConditionResult,ConditionTimestampMonotonic,TriggeredBy,Type,RemainAfterExit "
 
 func TestService(t *testing.T) {
 	tests := []struct {
@@ -85,6 +85,34 @@ func TestService(t *testing.T) {
 			resource:  Service{Name: "sshd"},
 			wantDiff:  "stop\n",
 			wantApply: []string{"systemctl stop sshd.socket sshd-varlink.socket sshd"},
+		},
+		{
+			name:     "enabled oneshot that has run and exited",
+			show:     "LoadState=loaded\nActiveState=inactive\nType=oneshot\nRemainAfterExit=no\n",
+			resource: Service{Name: "sshd", Enabled: true},
+		},
+		{
+			name:      "oneshot enabled but not started",
+			show:      "LoadState=loaded\nActiveState=inactive\nType=oneshot\nRemainAfterExit=no\n",
+			enabled:   1,
+			resource:  Service{Name: "sshd", Enabled: true},
+			wantDiff:  "enable\n",
+			wantApply: []string{"systemctl enable sshd"},
+		},
+		{
+			name:      "oneshot that stays active is started",
+			show:      "LoadState=loaded\nActiveState=inactive\nType=oneshot\nRemainAfterExit=yes\n",
+			resource:  Service{Name: "sshd", Enabled: true},
+			wantDiff:  "start\n",
+			wantApply: []string{"systemctl start sshd"},
+		},
+		{
+			name:      "running oneshot is stopped when disabled",
+			show:      "LoadState=loaded\nActiveState=activating\nType=oneshot\nRemainAfterExit=no\n",
+			enabled:   1,
+			resource:  Service{Name: "sshd"},
+			wantDiff:  "stop\n",
+			wantApply: []string{"systemctl stop sshd"},
 		},
 		{
 			name:     "disabled while masked",
@@ -174,7 +202,7 @@ func TestServiceAction_ReloadStartsStoppedUnit(t *testing.T) {
 
 // userShow is how UserService reads a running unit's state, less its name.
 const userShow = "systemctl --user show " +
-	"--property=ActiveState,ConditionResult,ConditionTimestampMonotonic,TriggeredBy "
+	"--property=ActiveState,ConditionResult,ConditionTimestampMonotonic,TriggeredBy,Type,RemainAfterExit "
 
 // userUnitSys scripts alice's bp-sync.service, which is-enabled reports in
 // the given state, and whose manager is running if show isn't empty.
@@ -241,6 +269,12 @@ func TestUserService(t *testing.T) {
 			resource:  UserService{User: "alice", Name: "bp-sync.service", Enabled: true},
 			wantDiff:  "start\n",
 			wantApply: []string{"systemctl --user start bp-sync.service"},
+		},
+		{
+			name:      "enabled oneshot isn't started while logged in",
+			isEnabled: "enabled",
+			show:      "ActiveState=inactive\nType=oneshot\nRemainAfterExit=no\n",
+			resource:  UserService{User: "alice", Name: "bp-sync.service", Enabled: true},
 		},
 		{
 			name:      "mask a running unit",

@@ -60,6 +60,9 @@ type unitState struct {
 	// skipped is set when the unit was last started but didn't run, as a
 	// condition failed, so starting it again would change nothing.
 	skipped bool
+	// runsOnce is set for a oneshot unit that doesn't stay active once it
+	// finishes, so there's nothing to keep running.
+	runsOnce bool
 	// triggers are the units, such as sockets, that start it.
 	triggers []string
 }
@@ -87,8 +90,11 @@ func unitActions(st unitState, enabled, masked bool) []string {
 	if st.enabled != enabled {
 		actions = append(actions, map[bool]string{true: "enable", false: "disable"}[enabled])
 	}
-	if st.running != enabled && !(enabled && st.skipped) {
-		actions = append(actions, map[bool]string{true: "start", false: "stop"}[enabled])
+	switch {
+	case enabled && !st.running && !st.skipped && !st.runsOnce:
+		actions = append(actions, "start")
+	case !enabled && st.running:
+		actions = append(actions, "stop")
 	}
 	return actions
 }
@@ -103,6 +109,8 @@ func (r Service) state(ctx context.Context, sys Sys) (unitState, error) {
 		"ConditionResult",
 		"ConditionTimestampMonotonic",
 		"TriggeredBy",
+		"Type",
+		"RemainAfterExit",
 	)
 	if err != nil {
 		return unitState{}, err
@@ -112,6 +120,7 @@ func (r Service) state(ctx context.Context, sys Sys) (unitState, error) {
 		skipped: props["ActiveState"] == "inactive" &&
 			props["ConditionResult"] == "no" &&
 			props["ConditionTimestampMonotonic"] != "0",
+		runsOnce: runsOnce(props),
 		triggers: strings.Fields(props["TriggeredBy"]),
 	}
 	switch props["LoadState"] {
@@ -289,7 +298,12 @@ func (r UserService) state(ctx context.Context, sys Sys) (userUnitState, error) 
 	res, err = runOK(
 		ctx,
 		sys,
-		r.online(st, "show", "--property=ActiveState,ConditionResult,ConditionTimestampMonotonic,TriggeredBy", r.Name),
+		r.online(
+			st,
+			"show",
+			"--property=ActiveState,ConditionResult,ConditionTimestampMonotonic,TriggeredBy,Type,RemainAfterExit",
+			r.Name,
+		),
 	)
 	if err != nil {
 		return userUnitState{}, err
@@ -304,6 +318,7 @@ func (r UserService) state(ctx context.Context, sys Sys) (userUnitState, error) 
 	st.skipped = props["ActiveState"] == "inactive" &&
 		props["ConditionResult"] == "no" &&
 		props["ConditionTimestampMonotonic"] != "0"
+	st.runsOnce = runsOnce(props)
 	st.triggers = strings.Fields(props["TriggeredBy"])
 	return st, nil
 }
@@ -435,6 +450,12 @@ func unitProperties(ctx context.Context, sys Sys, name string, names ...string) 
 		}
 	}
 	return props, nil
+}
+
+// runsOnce reports whether a unit's properties are those of a oneshot that
+// goes inactive again once it's done, such as one that runs at boot.
+func runsOnce(props map[string]string) bool {
+	return props["Type"] == "oneshot" && props["RemainAfterExit"] != "yes"
 }
 
 func isRunning(activeState string) bool {

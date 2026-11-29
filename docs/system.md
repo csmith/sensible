@@ -49,7 +49,10 @@ vim:
 `services` sets systemd units' states. `enabled` enables and starts a unit,
 `disabled` disables and stops it, and `masked` stops and masks it, even if
 it isn't installed yet. Stopping a unit also stops the units, such as sockets,
-that would start it again. Two roles can't give a unit different states.
+that would start it again. A unit that runs once and exits, a
+`Type=oneshot` unit without `RemainAfterExit=yes` such as one that runs at
+boot, is only enabled by `enabled`: sensible doesn't start it, or count it as
+drift that it isn't running. Two roles can't give a unit different states.
 Removing a unit from `services` leaves it as it is.
 
 ```yaml
