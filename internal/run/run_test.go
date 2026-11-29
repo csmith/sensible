@@ -1359,7 +1359,7 @@ func TestCompiler_findsUnusedSecrets(t *testing.T) {
 		t,
 		open().SaveGenerated(
 			"alpha",
-			[]config.Stack{
+			[]config.GeneratedValues{
 				{Name: "app", Generated: saved},
 				{Name: "data", Generated: saved},
 				{Name: "old", Generated: saved},

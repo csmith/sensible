@@ -168,8 +168,9 @@ see it again. For leftovers expected on many hosts, see
 [`leftovers`](files.md#leftovers).
 
 A host with changes still to apply is skipped, as its leftovers may change
-once they're applied. Generated secrets a stack no longer uses are offered
-too, and those of a stack the host no longer has once its volumes are gone.
+once they're applied. Generated secrets a role no longer uses are offered
+too, and those of a role the host no longer has once its stack's volumes are
+gone.
 
 ## Render and facts
 

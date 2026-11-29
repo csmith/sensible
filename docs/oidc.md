@@ -21,7 +21,7 @@ oidc:
 
 `oidc_clients` sets up clients, by client ID, with the URLs users sign in
 through in `callback_urls`. A confidential client's `secret` is a `!generated`
-value of the role's stack, which the stack can use too, or an `!age` secret,
+value of the role, which its stack and files can use too, or an `!age` secret,
 and it's the only secret the client keeps. A client that can't keep a secret,
 such as a desktop app or a single-page web app, is marked `public: true`
 instead. Public clients have no secret, always use PKCE, and need

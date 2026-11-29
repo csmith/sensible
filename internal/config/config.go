@@ -218,6 +218,12 @@ type Config struct {
 	// Stacks come from the host's roles that have a docker-compose.yml,
 	// rather than from a module, and are in name order.
 	Stacks []Stack `yaml:"-"`
+	// Generated are the !generated values of the host's roles that use them
+	// or have them saved, in name order.
+	Generated []GeneratedValues `yaml:"-"`
+	// oidcSecrets are the values of the OIDC clients' !generated secrets, by
+	// client ID.
+	oidcSecrets map[string]string
 	// Parents are in name order.
 	Parents []Parent `yaml:"-"`
 	// Volumes are those of the host's roles and their parents, in path
@@ -420,7 +426,7 @@ type OIDCClientConfig struct {
 	// Empty allows everyone.
 	Groups Set `yaml:"groups"`
 	// Secret is the client's secret: a !generated value of the declaring
-	// role's stack, or an !age secret. Confidential clients need one.
+	// role, or an !age secret. Confidential clients need one.
 	Secret ClientSecret `yaml:"secret"`
 	// LaunchURL is where the provider's app list sends users. Empty leaves
 	// the client's as it is.
@@ -482,12 +488,10 @@ func (s ClientSecret) IsZero() bool { return s.generated == "" && s.secret.IsZer
 // their default names.
 func (c *Config) finishOIDCClients(keys *keyring) error {
 	clients := c.OIDCClients
-	for _, s := range c.Stacks {
-		for id, secret := range s.OIDCSecrets {
-			client := clients[id]
-			client.SecretValue = secret
-			clients[id] = client
-		}
+	for id, secret := range c.oidcSecrets {
+		client := clients[id]
+		client.SecretValue = secret
+		clients[id] = client
 	}
 	for _, id := range slices.Sorted(maps.Keys(clients)) {
 		client := clients[id]
@@ -634,7 +638,11 @@ type FileConfig struct {
 	AcceptRemote bool `yaml:"accept_remote"`
 	// Template renders the content with text/template. See templateData.
 	Template bool `yaml:"template"`
+	// Values are given to the template as .Values, by name.
+	Values map[string]FileValue `yaml:"values"`
 
+	// values are Values revealed.
+	values map[string]string
 	// Data is the file's content, decrypted. HostConfig sets it.
 	Data string `yaml:"-"`
 	// Hidden is set when Data is secret.
@@ -872,6 +880,8 @@ func (f *FileConfig) reveal(keys *keyring) error {
 		return errors.New("accept_remote needs a source that isn't encrypted")
 	case f.AcceptRemote && f.Template:
 		return errors.New("accept_remote can't be used with template")
+	case len(f.Values) > 0 && !f.Template:
+		return errors.New("values needs template")
 	case f.Content != nil:
 		var err error
 		if f.Data, f.Hidden, err = f.Content.reveal(); err != nil {
@@ -897,6 +907,18 @@ func (f *FileConfig) reveal(keys *keyring) error {
 	default:
 		return errors.New("needs content, source or symlink")
 	}
+	for _, name := range slices.Sorted(maps.Keys(f.Values)) {
+		value, secret, err := f.Values[name].reveal()
+		if err != nil {
+			return fmt.Errorf("values.%s: %w", name, err)
+		}
+		if f.values == nil {
+			f.values = map[string]string{}
+		}
+		f.values[name] = value
+		// The rendered file holds it.
+		f.Hidden = f.Hidden || secret
+	}
 	mode := fs.FileMode(0o644)
 	if f.Hidden {
 		mode = 0o640
@@ -912,6 +934,8 @@ type templateData struct {
 	Host     string
 	Hostname string
 	Traits   map[string]string
+	// Values are the file's own values.
+	Values map[string]string
 }
 
 // renderTemplates renders the content of the templated files, with the
@@ -934,7 +958,9 @@ func (c *Config) renderTemplates(host hostNames, hostSnippets map[string][]strin
 		if !f.Template {
 			continue
 		}
-		out, err := t.render(f.Path, f.Data)
+		own := t
+		own.data.Values = f.values
+		out, err := own.render(f.Path, f.Data)
 		if err != nil {
 			return fileTemplater{}, fmt.Errorf("files: %w", err)
 		}
@@ -1327,9 +1353,22 @@ func (r *Repo) CheckCredentials(name string) error {
 	return nil
 }
 
-// SaveGenerated encrypts the values the stacks generated for the host into
+// GeneratedValues are one role's !generated values on a host.
+type GeneratedValues struct {
+	// Name is the role's name with "/" replaced by "-", as its stack's is,
+	// which its values are saved under.
+	Name string
+	// Generated are the values that were created rather than saved for the
+	// host, by name. Repo.SaveGenerated must save them before they're used.
+	Generated map[string]string
+	// Unused are the names of the values saved for the role on the host
+	// that it no longer uses, in order.
+	Unused []string
+}
+
+// SaveGenerated encrypts the values the roles generated for the host into
 // its state file. Values the host already has are kept as they are.
-func (r *Repo) SaveGenerated(name string, stacks []Stack) error {
+func (r *Repo) SaveGenerated(name string, stacks []GeneratedValues) error {
 	if err := r.checkHost(name); err != nil {
 		return err
 	}

@@ -178,7 +178,8 @@ func TestPartials_nested(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, c.Stacks, 1)
 	s := c.Stacks[0]
-	db := s.Generated["db"]
+	require.Len(t, c.Generated, 1)
+	db := c.Generated[0].Generated["db"]
 	require.NotEmpty(t, db)
 
 	assert.Equal(

@@ -50,16 +50,6 @@ type Stack struct {
 	// Dirs are the directories within listed directories, by path relative
 	// to the stack's directory. Other directories are root:docker 0750.
 	Dirs map[string]Perms
-	// Generated are the values of !generated tags that were created for
-	// this stack rather than saved for the host, by name. Repo.SaveGenerated
-	// must save them before the stack is deployed with them.
-	Generated map[string]string
-	// Unused are the names of the values saved for this stack on the host
-	// that it no longer uses, in order.
-	Unused []string
-	// OIDCSecrets are the values of the !generated secrets of the OIDC
-	// clients the role declares, by client ID.
-	OIDCSecrets map[string]string
 	// Migrations are in name order.
 	Migrations []Migration
 	// CertPaths are the certificate files the stack refers to with !cert,
@@ -427,12 +417,12 @@ func (r *Repo) hostVolumes(roles []string) []Volume {
 }
 
 // renderStack reads a stack's files, replacing the compose file's tags,
-// decrypting .age files and rendering templates. generated are the host's saved generated values,
-// by stack.
+// decrypting .age files and rendering templates. gen gives the role's
+// generated values.
 func (r *Repo) renderStack(
 	role string,
 	e expansion,
-	generated map[string]map[string]Secret,
+	gen *generator,
 	certs []Cert,
 	templater fileTemplater,
 ) (Stack, error) {
@@ -444,7 +434,7 @@ func (r *Repo) renderStack(
 		def:          def,
 		params:       e.params,
 		placeholders: e.placeholders,
-		gen:          &generator{saved: generated[def.name], keys: r.keys},
+		gen:          gen,
 		certs:        certs,
 	}
 	compose, body, err := c.renderCompose(e)
@@ -465,23 +455,6 @@ func (r *Repo) renderStack(
 	if s.Migrations, err = c.renderMigrations(e.migrations); err != nil {
 		return Stack{}, fmt.Errorf("%s: %w", migrationsKey, err)
 	}
-	for id, tag := range e.oidcSecrets {
-		secret, err := c.gen.value(tag)
-		if err != nil {
-			return Stack{}, fmt.Errorf("%s.%s.secret: %w", oidcClientsKey, id, err)
-		}
-		if s.OIDCSecrets == nil {
-			s.OIDCSecrets = map[string]string{}
-		}
-		s.OIDCSecrets[id] = secret
-	}
-	s.Generated = c.gen.created
-	for name := range generated[def.name] {
-		if _, ok := c.gen.values[name]; !ok {
-			s.Unused = append(s.Unused, name)
-		}
-	}
-	slices.Sort(s.Unused)
 	s.CertPaths = c.certPaths
 
 	for _, rel := range def.files {

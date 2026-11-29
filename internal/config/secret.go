@@ -142,6 +142,49 @@ func (v *Value) UnmarshalYAML(ctx context.Context, node ast.Node) error {
 	return nil
 }
 
+// FileValue is one of a templated file's values: a string, an !age secret,
+// or a !generated value of the role that declares the file.
+type FileValue struct {
+	Value
+	// generated is set for a !generated value, which is always secret.
+	generated bool
+}
+
+// generatedKey holds the values of the !generated tags HostConfig resolved
+// for files, by tag.
+type generatedKey struct{}
+
+func withGenerated(ctx context.Context, values map[*ast.TagNode]string) context.Context {
+	return context.WithValue(ctx, generatedKey{}, values)
+}
+
+// UnmarshalYAML reads a !generated tag's value from ctx. Without the values
+// there, as when one role file is checked alone, it only checks the tag.
+func (v *FileValue) UnmarshalYAML(ctx context.Context, node ast.Node) error {
+	tag, ok := node.(*ast.TagNode)
+	if !ok || tag.Start.Value != generatedTag {
+		*v = FileValue{}
+		return v.Value.UnmarshalYAML(ctx, node)
+	}
+	*v = FileValue{generated: true}
+	values, resolved := ctx.Value(generatedKey{}).(map[*ast.TagNode]string)
+	if !resolved {
+		_, _, err := parseGenerated(tag)
+		return err
+	}
+	value, ok := values[tag]
+	if !ok {
+		return nodeError(tag, "!generated in a file's values must be in one of its role's files")
+	}
+	v.plain = value
+	return nil
+}
+
+func (v FileValue) reveal() (string, bool, error) {
+	value, secret, err := v.Value.reveal()
+	return value, secret || v.generated, err
+}
+
 func (v Value) reveal() (value string, secret bool, err error) {
 	if v.secret.IsZero() {
 		return v.plain, false, nil

@@ -39,13 +39,19 @@ func (r *Repo) HostConfig(name, osFamily string) (Config, error) {
 	expansions := map[string]expansion{}
 	set := map[string]setBy{}
 	paths := newDeclaredPaths()
-	secretRoles := map[string]string{}
+	values := hostValues{
+		saved:       r.inventory.Hosts[name].Generated,
+		keys:        r.keys,
+		gens:        map[string]*generator{},
+		files:       map[*ast.TagNode]string{},
+		secretRoles: map[string]string{},
+	}
 	for _, role := range slices.Sorted(maps.Keys(roles)) {
 		e, err := r.expandRole(names, role, osFamily, roles[role])
 		if err != nil {
 			return Config{}, fmt.Errorf("%s: role %s: %w", name, role, err)
 		}
-		if e.oidcSecrets, err = r.roleOIDCSecrets(role, e.node, secretRoles); err != nil {
+		if err := values.resolve(role, e.node); err != nil {
 			return Config{}, fmt.Errorf("%s: %w", name, err)
 		}
 		if _, ok := r.stacks[role]; ok || e.migrations != nil {
@@ -69,7 +75,7 @@ func (r *Repo) HostConfig(name, osFamily string) (Config, error) {
 				m.Values[i] = ast.MappingValue(v.Start, v.Key, ast.Mapping(v.Value.GetToken(), true))
 			}
 		}
-		if err := decode(r.keys.context(), merged, &c); err != nil {
+		if err := decode(withGenerated(r.keys.context(), values.files), merged, &c); err != nil {
 			return Config{}, fmt.Errorf("merging configuration for %s: %w", name, err)
 		}
 	}
@@ -86,9 +92,11 @@ func (r *Repo) HostConfig(name, osFamily string) (Config, error) {
 	}
 	// After the certificates, as a stack's !cert tags need to know where
 	// they're written.
-	if err := r.renderStacks(name, expansions, &c, templater); err != nil {
+	if err := r.renderStacks(name, expansions, values.gens, &c, templater); err != nil {
 		return Config{}, err
 	}
+	c.oidcSecrets = values.oidc
+	c.Generated = generatedValues(values.gens)
 	if err := c.finishOIDCClients(r.keys); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", name, err)
 	}
@@ -139,7 +147,13 @@ func (r *Repo) hostname(name, osFamily string, roles map[string]RoleParams) (str
 
 // renderStacks renders the stacks of the host's roles that have one, and
 // the migrations of its parent roles that don't.
-func (r *Repo) renderStacks(name string, expansions map[string]expansion, c *Config, templater fileTemplater) error {
+func (r *Repo) renderStacks(
+	name string,
+	expansions map[string]expansion,
+	gens map[string]*generator,
+	c *Config,
+	templater fileTemplater,
+) error {
 	for _, role := range slices.Sorted(maps.Keys(expansions)) {
 		if _, ok := r.stacks[role]; !ok {
 			p, err := r.renderParent(role, expansions[role], c.IssuedCerts)
@@ -149,13 +163,76 @@ func (r *Repo) renderStacks(name string, expansions map[string]expansion, c *Con
 			c.Parents = append(c.Parents, p)
 			continue
 		}
-		s, err := r.renderStack(role, expansions[role], r.inventory.Hosts[name].Generated, c.IssuedCerts, templater)
+		s, err := r.renderStack(role, expansions[role], gens[role], c.IssuedCerts, templater)
 		if err != nil {
 			return fmt.Errorf("%s: role %s: %w", name, role, err)
 		}
 		c.Stacks = append(c.Stacks, s)
 	}
 	return nil
+}
+
+// hostValues are the !generated values of a host's roles.
+type hostValues struct {
+	// saved are the host's saved values, by role's stack name.
+	saved map[string]map[string]Secret
+	keys  *keyring
+	// gens give each role's values, by role.
+	gens map[string]*generator
+	// oidc are the OIDC clients' secrets, by client ID.
+	oidc map[string]string
+	// files are the values of the tags in files' values.
+	files map[*ast.TagNode]string
+	// secretRoles maps each OIDC client to the role that sets its secret.
+	secretRoles map[string]string
+}
+
+// resolve gives the !generated tags in node, the role's settings, outside
+// its stack their values: its OIDC clients' secrets and its files' values.
+func (v *hostValues) resolve(role string, node ast.Node) error {
+	gen := &generator{saved: v.saved[stackName(role)], keys: v.keys}
+	v.gens[role] = gen
+	secrets, err := roleOIDCSecrets(role, node, v.secretRoles)
+	if err != nil {
+		return err
+	}
+	for _, id := range slices.Sorted(maps.Keys(secrets)) {
+		value, err := gen.value(secrets[id])
+		if err != nil {
+			return fmt.Errorf("role %s: %s.%s.secret: %w", role, oidcClientsKey, id, err)
+		}
+		if v.oidc == nil {
+			v.oidc = map[string]string{}
+		}
+		v.oidc[id] = value
+	}
+	for _, tag := range fileGeneratedTags(node) {
+		if v.files[tag], err = gen.value(tag); err != nil {
+			return fmt.Errorf("role %s: files: %w", role, err)
+		}
+	}
+	return nil
+}
+
+// generatedValues are the generated values of each role, by role, that
+// uses or has saved any.
+func generatedValues(gens map[string]*generator) []GeneratedValues {
+	var out []GeneratedValues
+	for _, role := range slices.Sorted(maps.Keys(gens)) {
+		g := gens[role]
+		if len(g.values) == 0 && len(g.saved) == 0 {
+			continue
+		}
+		v := GeneratedValues{Name: stackName(role), Generated: g.created}
+		for name := range g.saved {
+			if _, ok := g.values[name]; !ok {
+				v.Unused = append(v.Unused, name)
+			}
+		}
+		slices.Sort(v.Unused)
+		out = append(out, v)
+	}
+	return out
 }
 
 // hostRoles are the host's roles and the children of those roles, which come
@@ -210,9 +287,6 @@ type expansion struct {
 	migrations ast.Node
 	// placeholders fill the stack's compose file.
 	placeholders roleFiller
-	// oidcSecrets are the !generated secrets of the OIDC clients in node,
-	// by client ID.
-	oidcSecrets map[string]*ast.TagNode
 }
 
 func (r *Repo) expandRole(host hostNames, role, osFamily string, params RoleParams) (expansion, error) {
@@ -638,12 +712,12 @@ func checkEnv(env ast.Node) error {
 }
 
 // checkStackTags rejects the tags that are only resolved for stacks, where
-// they would be read as their values. OIDC clients' secrets are left to
-// HostConfig.
+// they would be read as their values. OIDC clients' secrets and files'
+// values are left to HostConfig, which resolves their !generated tags.
 func checkStackTags(node ast.Node) error {
 	nodes := []ast.Node{node}
 	if clients := oidcClientsSetting(node); clients != nil {
-		nodes = []ast.Node{withoutSetting(node, clients)}
+		nodes = []ast.Node{withoutSetting(nodes[0], clients)}
 		for _, c := range mappingValues(clients.Value) {
 			for _, field := range mappingValues(c.Value) {
 				if keyString(field.Key) != "secret" {
@@ -652,28 +726,81 @@ func checkStackTags(node ast.Node) error {
 			}
 		}
 	}
+	if files := setting(node, "files"); files != nil {
+		nodes[0] = withoutSetting(nodes[0], files)
+		nodes = append(nodes, fileTagNodes(files)...)
+	}
+	works := map[string]string{
+		generatedTag: "a stack's compose file, compose.env, migrations' on, oidc_clients' secret and files' values",
+		certTag:      "a stack's compose file, compose.env and migrations' on",
+	}
 	for _, n := range nodes {
 		for _, name := range []string{generatedTag, certTag} {
 			if tag := findTag(n, name); tag != nil {
-				return nodeError(
-					tag,
-					name+" only works in a stack's compose file, compose.env, migrations' on and oidc_clients' secret",
-				)
+				return nodeError(tag, name+" only works in "+works[name])
 			}
 		}
 	}
 	return nil
 }
 
+// fileTagNodes are the parts of files, the files setting, that can't have a
+// !generated tag: all but the values that are one.
+func fileTagNodes(files *ast.MappingValueNode) []ast.Node {
+	var nodes []ast.Node
+	for _, item := range sequenceValues(files.Value) {
+		for _, field := range mappingValues(item) {
+			if keyString(field.Key) != "values" {
+				nodes = append(nodes, field.Value)
+				continue
+			}
+			for _, v := range mappingValues(field.Value) {
+				if !isTag(v.Value, generatedTag) {
+					nodes = append(nodes, v.Value)
+				}
+			}
+		}
+	}
+	return nodes
+}
+
 const oidcClientsKey = "oidc_clients"
 
 func oidcClientsSetting(node ast.Node) *ast.MappingValueNode {
+	return setting(node, oidcClientsKey)
+}
+
+// setting is the named setting in node, a role's settings, or nil.
+func setting(node ast.Node, name string) *ast.MappingValueNode {
 	for _, v := range mappingValues(node) {
-		if keyString(v.Key) == oidcClientsKey {
+		if keyString(v.Key) == name {
 			return v
 		}
 	}
 	return nil
+}
+
+// fileGeneratedTags are the !generated tags in the values of the files in
+// node, a role's settings.
+func fileGeneratedTags(node ast.Node) []*ast.TagNode {
+	files := setting(node, "files")
+	if files == nil {
+		return nil
+	}
+	var tags []*ast.TagNode
+	for _, item := range sequenceValues(files.Value) {
+		for _, field := range mappingValues(item) {
+			if keyString(field.Key) != "values" {
+				continue
+			}
+			for _, v := range mappingValues(field.Value) {
+				if tag, ok := v.Value.(*ast.TagNode); ok && tag.Start.Value == generatedTag {
+					tags = append(tags, tag)
+				}
+			}
+		}
+	}
+	return tags
 }
 
 // withoutSetting is a mapping with node's values other than setting.
@@ -688,28 +815,15 @@ func withoutSetting(node ast.Node, setting *ast.MappingValueNode) ast.Node {
 }
 
 // roleOIDCSecrets are the !generated secrets of the OIDC clients in node,
-// the role's settings, by client ID. Only a role with a stack has values
-// for them, and only one role may set each. secretRoles maps each client to
-// the role that set its secret so far.
-func (r *Repo) roleOIDCSecrets(
-	role string,
-	node ast.Node,
-	secretRoles map[string]string,
-) (map[string]*ast.TagNode, error) {
+// the role's settings, by client ID. Only one role may set each.
+// secretRoles maps each client to the role that set its secret so far.
+func roleOIDCSecrets(role string, node ast.Node, secretRoles map[string]string) (map[string]*ast.TagNode, error) {
 	secrets := oidcSecrets(node)
 	for _, id := range slices.Sorted(maps.Keys(secrets)) {
 		if prev, ok := secretRoles[id]; ok {
 			return nil, fmt.Errorf("roles %s and %s both set %s.%s.secret", prev, role, oidcClientsKey, id)
 		}
 		secretRoles[id] = role
-		if _, ok := r.stacks[role]; !ok {
-			return nil, fmt.Errorf(
-				"role %s: %s.%s.secret: !generated needs a role with a stack",
-				role,
-				oidcClientsKey,
-				id,
-			)
-		}
 	}
 	return secrets, nil
 }

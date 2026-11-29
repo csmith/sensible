@@ -113,6 +113,36 @@ penderghast:
 {{end}}
 ```
 
+A templated file's `values` are its own, as `.Values.<name>`. Each is text,
+an `!age` secret or a [`!generated`](secrets.md#generated-values) value of
+the role that declares the file, shared with the role's other uses of the
+name, such as its OIDC client's `secret`. A file with a secret value is
+treated as encrypted: its mode defaults to 0640, and its content is left out
+of diffs.
+
+```yaml
+# roles/tration/role.yml
+oidc_clients:
+  tration:
+    callback_urls: [http://localhost:8400/callback]
+    secret: !generated client_secret
+files:
+  - path: /home/chris/.config/tration/secrets.env
+    source: secrets.env.tmpl
+    template: true
+    owner: chris
+    mode: 0600
+    values:
+      client_secret: !generated client_secret
+      session_key: !generated session_key 32
+```
+
+```text
+# roles/tration/files/secrets.env.tmpl
+OIDC_CLIENT_SECRET={{ .Values.client_secret }}
+SESSION_KEY={{ .Values.session_key }}
+```
+
 `render` shows a templated file as it's rendered. A template can't use
 `accept_remote`, as the host's version can't be written back into it.
 

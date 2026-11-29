@@ -249,5 +249,6 @@ sensible adds a few YAML tags. Each is described where it's used:
 | `!vhost`     | Domain names that a host serves ([DNS](dns.md))                     |
 
 `!generated` and `!cert` only work in a stack's compose file, its
-`compose.env`, a migration's `on` and an OIDC client's `secret`, where
-they're resolved. Anywhere else they'd be read as text.
+`compose.env` and a migration's `on`, where they're resolved. `!generated`
+also works in an OIDC client's `secret` and a file's `values`. Anywhere else
+they'd be read as text.

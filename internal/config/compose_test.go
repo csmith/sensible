@@ -709,8 +709,9 @@ func TestHostConfig_generatedValues(t *testing.T) {
 	c, err := r.HostConfig("alpha", "debian")
 	require.NoError(t, err)
 	s := c.Stacks[0]
-	require.Len(t, s.Generated, 2)
-	db, token := s.Generated["db"], s.Generated["token"]
+	g := generatedOf(c, s.Name)
+	require.Len(t, g, 2)
+	db, token := g["db"], g["token"]
 	assert.NotEqual(t, db, token)
 
 	compose := stackFile(t, s, "docker-compose.yml")
@@ -727,19 +728,19 @@ func TestHostConfig_generatedValues(t *testing.T) {
 
 	again, err := r.HostConfig("alpha", "debian")
 	require.NoError(t, err)
-	assert.NotEqual(t, db, again.Stacks[0].Generated["db"], "unsaved values aren't reused")
+	assert.NotEqual(t, db, generatedOf(again, again.Stacks[0].Name)["db"], "unsaved values aren't reused")
 
-	require.NoError(t, r.SaveGenerated("alpha", c.Stacks))
+	require.NoError(t, r.SaveGenerated("alpha", c.Generated))
 	for _, r := range []*Repo{r, tr.open(t)} {
 		saved, err := r.HostConfig("alpha", "debian")
 		require.NoError(t, err)
-		assert.Empty(t, saved.Stacks[0].Generated)
+		assert.Empty(t, generatedOf(saved, saved.Stacks[0].Name))
 		assert.Equal(t, compose.Content, stackFile(t, saved.Stacks[0], "docker-compose.yml").Content)
 		assert.Equal(t, env.Content, stackFile(t, saved.Stacks[0], ".env").Content)
 
 		beta, err := r.HostConfig("beta", "debian")
 		require.NoError(t, err)
-		assert.NotEqual(t, db, beta.Stacks[0].Generated["db"], "each host has its own values")
+		assert.NotEqual(t, db, generatedOf(beta, beta.Stacks[0].Name)["db"], "each host has its own values")
 	}
 }
 
@@ -756,13 +757,13 @@ func TestHostConfig_generatedLengths(t *testing.T) {
 
 	c, err := r.HostConfig("alpha", "debian")
 	require.NoError(t, err)
-	g := c.Stacks[0].Generated
+	g := generatedOf(c, c.Stacks[0].Name)
 	assert.Len(t, g["a"], 26)
 	assert.Len(t, g["b"], 40)
 	assert.Len(t, g["c"], 26, "never shorter than the default")
 
 	short := map[string]string{"a": "x", "b": strings.Repeat("y", 39), "c": strings.Repeat("z", 26)}
-	require.NoError(t, r.SaveGenerated("alpha", []Stack{
+	require.NoError(t, r.SaveGenerated("alpha", []GeneratedValues{
 		{Name: "web", Generated: short},
 	}))
 	_, err = tr.open(t).HostConfig("alpha", "debian")
@@ -779,7 +780,7 @@ func TestHostConfig_previewSavedGeneratedWithoutIdentity(t *testing.T) {
 		},
 	)
 	saved := map[string]string{"key": strings.Repeat("k", 48)}
-	require.NoError(t, tr.open(t).SaveGenerated("alpha", []Stack{
+	require.NoError(t, tr.open(t).SaveGenerated("alpha", []GeneratedValues{
 		{Name: "web", Generated: saved},
 	}))
 
@@ -788,7 +789,7 @@ func TestHostConfig_previewSavedGeneratedWithoutIdentity(t *testing.T) {
 	r.Preview(nil)
 	c, err := r.HostConfig("alpha", "debian")
 	require.NoError(t, err)
-	assert.Empty(t, c.Stacks[0].Generated)
+	assert.Empty(t, generatedOf(c, c.Stacks[0].Name))
 	assert.Regexp(t, `KEY='<age:[0-9a-f]{8}>'`, stackFile(t, c.Stacks[0], ".env").Content)
 }
 
@@ -799,7 +800,7 @@ func TestHostConfig_previewDoesNotGenerate(t *testing.T) {
 	c, err := r.HostConfig("alpha", "debian")
 	require.NoError(t, err)
 	s := c.Stacks[0]
-	assert.Empty(t, s.Generated)
+	assert.Empty(t, generatedOf(c, s.Name))
 	assert.Contains(t, stackFile(t, s, "docker-compose.yml").Content, `PASSWORD: "<generated:db>"`)
 	assert.Contains(t, stackFile(t, s, ".env").Content, "DB_PASSWORD='<generated:db>'\n")
 }
@@ -843,10 +844,10 @@ func TestSaveGenerated_keepsSavedValues(t *testing.T) {
 
 	c, err := r.HostConfig("alpha", "debian")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"token"}, slices.Collect(maps.Keys(c.Stacks[0].Generated)))
+	assert.Equal(t, []string{"token"}, slices.Collect(maps.Keys(generatedOf(c, c.Stacks[0].Name))))
 	assert.Contains(t, stackFile(t, c.Stacks[0], ".env").Content, "DB_PASSWORD='hand-written'")
 
-	stale := []Stack{
+	stale := []GeneratedValues{
 		{
 			Name:      "app",
 			Generated: map[string]string{"db": "other", "token": "t"},
@@ -867,7 +868,7 @@ func TestSaveGenerated_keepsSavedValues(t *testing.T) {
 func TestDropGenerated_dropsOnlyThatStack(t *testing.T) {
 	tr := newGeneratedRepo(t)
 	r := tr.open(t)
-	stacks := []Stack{
+	stacks := []GeneratedValues{
 		{
 			Name:      "app",
 			Generated: map[string]string{"db": "app-db"},
@@ -914,7 +915,7 @@ func TestDropGenerated_refusesValuesSetElsewhere(t *testing.T) {
 func TestDropGenerated_dropsOnlyTheNamedValues(t *testing.T) {
 	tr := newGeneratedRepo(t)
 	r := tr.open(t)
-	stacks := []Stack{
+	stacks := []GeneratedValues{
 		{
 			Name:      "app",
 			Generated: map[string]string{"db": "app-db", "old": "x", "older": "y"},
@@ -932,17 +933,19 @@ func TestHostConfig_unusedGeneratedValues(t *testing.T) {
 	tr := newGeneratedRepo(t)
 	r := tr.open(t)
 	saved := map[string]string{"db": "a", "old": "b", "older": "c", "token": "d"}
-	require.NoError(t, r.SaveGenerated("alpha", []Stack{
+	require.NoError(t, r.SaveGenerated("alpha", []GeneratedValues{
 		{Name: "app", Generated: saved},
 	}))
 
 	c, err := tr.open(t).HostConfig("alpha", "debian")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"old", "older"}, c.Stacks[0].Unused)
+	require.Len(t, c.Generated, 1)
+	assert.Equal(t, []string{"old", "older"}, c.Generated[0].Unused)
 
 	beta, err := tr.open(t).HostConfig("beta", "debian")
 	require.NoError(t, err)
-	assert.Empty(t, beta.Stacks[0].Unused)
+	require.Len(t, beta.Generated, 1)
+	assert.Empty(t, beta.Generated[0].Unused)
 }
 
 func TestHostConfig_composeEnv(t *testing.T) {
@@ -1008,7 +1011,7 @@ func TestHostConfig_noComposeEnvNoFile(t *testing.T) {
 	).open(t).HostConfig("alpha", "debian")
 	require.NoError(t, err)
 	require.Len(t, c.Stacks[0].Files, 1)
-	assert.Nil(t, c.Stacks[0].Generated)
+	assert.Nil(t, generatedOf(c, c.Stacks[0].Name))
 }
 
 func TestHostConfig_placeholdersInRoleFiles(t *testing.T) {
@@ -1102,7 +1105,8 @@ func TestHostConfig_generatedErrors(t *testing.T) {
 		{
 			"in role settings",
 			map[string]string{"roles/web/role.yml": "jobs:\n  a: {command: [!generated x], schedule: daily}\n"},
-			"!generated only works in a stack's compose file, compose.env, migrations' on and oidc_clients' secret",
+			"!generated only works in a stack's compose file, compose.env, migrations' on, " +
+				"oidc_clients' secret and files' values",
 		},
 		{
 			"in role settings through a param",
@@ -1228,7 +1232,7 @@ func TestHostConfig_migrations(t *testing.T) {
 		t,
 		Migration{
 			Name:   "password",
-			On:     web.Generated["db"],
+			On:     generatedOf(c, web.Name)["db"],
 			Secret: true,
 			After:  Command{"sh", "-c", `psql -c "ALTER USER app PASSWORD '$DB_PASSWORD'"`},
 		},
@@ -1335,7 +1339,7 @@ func TestHostConfig_oidcClientSecretIsTheStacksGeneratedValue(t *testing.T) {
 	c, err := r.HostConfig("alpha", "debian")
 	require.NoError(t, err)
 	client := c.OIDCClients["app-alpha"]
-	secret := c.Stacks[0].Generated["oidc"]
+	secret := generatedOf(c, c.Stacks[0].Name)["oidc"]
 	require.NotEmpty(t, secret)
 	assert.Equal(t, secret, client.SecretValue)
 	assert.Contains(t, stackFile(t, c.Stacks[0], "docker-compose.yml").Content, secret)
@@ -1343,12 +1347,12 @@ func TestHostConfig_oidcClientSecretIsTheStacksGeneratedValue(t *testing.T) {
 	assert.Equal(t, Set{"https://app.example.com/callback"}, client.CallbackURLs)
 	assert.Equal(t, Set{"admins"}, client.Groups)
 
-	require.NoError(t, r.SaveGenerated("alpha", c.Stacks))
+	require.NoError(t, r.SaveGenerated("alpha", c.Generated))
 	saved, err := tr.open(t).HostConfig("alpha", "debian")
 	require.NoError(t, err)
 	assert.Equal(t, secret, saved.OIDCClients["app-alpha"].SecretValue)
-	assert.Empty(t, saved.Stacks[0].Generated)
-	assert.Empty(t, saved.Stacks[0].Unused)
+	assert.Empty(t, generatedOf(saved, saved.Stacks[0].Name))
+	assert.Empty(t, saved.Generated[0].Unused)
 }
 
 // oidcClientYAML is role settings with one OIDC client, app, with a callback
@@ -1364,7 +1368,7 @@ func TestHostConfig_oidcClientSecretMayBeTheOnlyUse(t *testing.T) {
 	c, err := newTestRepo(t, files).open(t).HostConfig("alpha", "debian")
 
 	require.NoError(t, err)
-	assert.Equal(t, c.Stacks[0].Generated["other"], c.OIDCClients["app"].SecretValue)
+	assert.Equal(t, generatedOf(c, c.Stacks[0].Name)["other"], c.OIDCClients["app"].SecretValue)
 }
 
 func TestHostConfig_oidcClientWithoutCallbackURLsUsesOnlyClientCredentials(t *testing.T) {
@@ -1375,7 +1379,7 @@ func TestHostConfig_oidcClientWithoutCallbackURLsUsesOnlyClientCredentials(t *te
 
 	require.NoError(t, err)
 	assert.Empty(t, c.OIDCClients["app"].CallbackURLs)
-	assert.Equal(t, c.Stacks[0].Generated["other"], c.OIDCClients["app"].SecretValue)
+	assert.Equal(t, generatedOf(c, c.Stacks[0].Name)["other"], c.OIDCClients["app"].SecretValue)
 }
 
 func TestHostConfig_oidcClientSecretWithALength(t *testing.T) {
@@ -1464,7 +1468,7 @@ func TestHostConfig_oidcClientSecretLengthIsCheckedOnlyForRealValues(t *testing.
 				tr.write(t, "roles/app/role.yml", oidcClientYAML("    secret: "+secret+"\n"))
 				if tt.saved != "" {
 					saved := map[string]string{"x": tt.saved}
-					require.NoError(t, tr.open(t).SaveGenerated("alpha", []Stack{
+					require.NoError(t, tr.open(t).SaveGenerated("alpha", []GeneratedValues{
 						{Name: "app", Generated: saved},
 					}))
 				}
@@ -1523,17 +1527,35 @@ func TestHostConfig_oidcClientLogosAreReadFromTheDeclaringFilesDirectory(t *test
 	assert.Equal(t, []byte("PNG"), client.DarkLogoData)
 }
 
+func TestHostConfig_generatedOIDCSecretWithoutAStack(t *testing.T) {
+	tr := newTestRepo(
+		t,
+		map[string]string{
+			"hosts.d/hosts.yml":    "alpha:\n  roles: {plain: }\n",
+			"roles/plain/role.yml": oidcClientYAML("    secret: !generated oidc\n"),
+		},
+	)
+	r := tr.open(t)
+
+	c, err := r.HostConfig("alpha", "debian")
+	require.NoError(t, err)
+	secret := generatedOf(c, "plain")["oidc"]
+	require.Len(t, secret, 26)
+	assert.Equal(t, secret, c.OIDCClients["app"].SecretValue)
+
+	require.NoError(t, r.SaveGenerated("alpha", c.Generated))
+	saved, err := tr.open(t).HostConfig("alpha", "debian")
+	require.NoError(t, err)
+	assert.Empty(t, generatedOf(saved, "plain"))
+	assert.Equal(t, secret, saved.OIDCClients["app"].SecretValue)
+}
+
 func TestHostConfig_oidcClientErrors(t *testing.T) {
 	tests := []struct {
 		name  string
 		files map[string]string
 		want  string
 	}{
-		{
-			"generated secret without a stack",
-			map[string]string{"roles/plain/role.yml": oidcClientYAML("    secret: !generated x\n")},
-			"role plain: oidc_clients.app.secret: !generated needs a role with a stack",
-		},
 		{
 			"generated elsewhere in a client",
 			map[string]string{"roles/app/role.yml": oidcClientYAML("    name: !generated x\n")},
@@ -1811,6 +1833,115 @@ func TestHostConfig_hostnamePlaceholderErrors(t *testing.T) {
 				if err == nil {
 					_, err = repo.HostConfig("alpha", "debian")
 				}
+				assert.ErrorContains(t, err, tt.want)
+			},
+		)
+	}
+}
+
+// generatedOf is the values c's role named name generated.
+func generatedOf(c Config, name string) map[string]string {
+	for _, v := range c.Generated {
+		if v.Name == name {
+			return v.Generated
+		}
+	}
+	return nil
+}
+
+func TestHostConfig_fileValues(t *testing.T) {
+	const tmpl = "SECRET={{ .Values.secret }}\nKEY={{ .Values.key }}\nNAME={{ .Values.name }}\n"
+	file := func(path string) string {
+		return "  - path: " + path + "\n" +
+			"    template: true\n" +
+			"    mode: 0600\n" +
+			"    source: env.tmpl\n" +
+			"    values:\n" +
+			"      secret: !generated client\n" +
+			"      key: !generated session 40\n" +
+			"      name: tration\n"
+	}
+	tr := newTestRepo(
+		t,
+		map[string]string{
+			"hosts.d/hosts.yml": "alpha:\n  roles: {app: , other: }\n",
+			"roles/app/role.yml": oidcClientYAML("    secret: !generated client\n") +
+				"files:\n" + file("/etc/app.env"),
+			"roles/other/role.yml":        "partials: [{partial: env}]\n",
+			"partials/env/partial.yml":    "files:\n" + file("/etc/other.env"),
+			"roles/app/files/env.tmpl":    tmpl,
+			"partials/env/files/env.tmpl": tmpl,
+		},
+	)
+	r := tr.open(t)
+
+	c, err := r.HostConfig("alpha", "debian")
+	require.NoError(t, err)
+	app := generatedOf(c, "app")
+	require.Len(t, app, 2)
+	assert.Len(t, app["session"], 40)
+	assert.Equal(t, app["client"], c.OIDCClients["app"].SecretValue, "the file and the client share it")
+	other := generatedOf(c, "other")
+	assert.NotEqual(t, app["client"], other["client"], "each role has its own values")
+
+	byPath := map[string]FileConfig{}
+	for _, f := range c.Files {
+		byPath[f.Path] = f
+	}
+	want := "SECRET=" + app["client"] + "\nKEY=" + app["session"] + "\nNAME=tration\n"
+	assert.Equal(t, want, byPath["/etc/app.env"].Data)
+	assert.True(t, byPath["/etc/app.env"].Hidden)
+	assert.Equal(
+		t,
+		"SECRET="+other["client"]+"\nKEY="+other["session"]+"\nNAME=tration\n",
+		byPath["/etc/other.env"].Data,
+	)
+
+	require.NoError(t, r.SaveGenerated("alpha", c.Generated))
+	saved, err := tr.open(t).HostConfig("alpha", "debian")
+	require.NoError(t, err)
+	assert.Empty(t, generatedOf(saved, "app"))
+	for _, f := range saved.Files {
+		if f.Path == "/etc/app.env" {
+			assert.Equal(t, want, f.Data)
+		}
+	}
+}
+
+func TestHostConfig_fileValueErrors(t *testing.T) {
+	tests := []struct {
+		name, role, want string
+	}{
+		{
+			"values without template",
+			"files: [{path: /etc/x, content: x, values: {a: b}}]\n",
+			"values needs template",
+		},
+		{
+			"different lengths",
+			oidcClientYAML("    secret: !generated client\n") +
+				"files: [{path: /etc/x, template: true, content: x, values: {a: !generated client 40}}]\n",
+			"generated value client is used with different lengths",
+		},
+		{
+			"generated elsewhere in a file",
+			"files: [{path: /etc/x, content: !generated x}]\n",
+			"!generated only works",
+		},
+		{
+			"bad name",
+			"files: [{path: /etc/x, template: true, content: x, values: {a: !generated 'no good'}}]\n",
+			"!generated needs a name",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(
+			tt.name,
+			func(t *testing.T) {
+				_, err := newTestRepo(
+					t,
+					map[string]string{"hosts.d/hosts.yml": "alpha:\n  roles: {app: }\n", "roles/app/role.yml": tt.role},
+				).open(t).HostConfig("alpha", "debian")
 				assert.ErrorContains(t, err, tt.want)
 			},
 		)

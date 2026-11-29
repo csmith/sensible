@@ -110,13 +110,16 @@ func compiler(repo *config.Repo) func(target, host.Facts) (compiled, error) {
 				c.remoteSources[f.Path] = f.Source
 			}
 		}
-		generated := slices.ContainsFunc(cfg.Stacks, func(s config.Stack) bool { return len(s.Generated) > 0 })
+		generated := slices.ContainsFunc(
+			cfg.Generated,
+			func(v config.GeneratedValues) bool { return len(v.Generated) > 0 },
+		)
 		if generated || slices.ContainsFunc(cfg.IssuedCerts, config.Cert.Unsaved) {
 			c.save = func() error {
 				if err := repo.SaveCerts(t.name, cfg.IssuedCerts); err != nil {
 					return err
 				}
-				return repo.SaveGenerated(t.name, cfg.Stacks)
+				return repo.SaveGenerated(t.name, cfg.Generated)
 			}
 		}
 		c.unusedSecrets = unusedSecrets(repo, t.name, cfg)
@@ -137,23 +140,27 @@ func compiler(repo *config.Repo) func(target, host.Facts) (compiled, error) {
 	}
 }
 
-// unusedSecrets are the host's saved generated values for stacks it no
-// longer has, and those its stacks no longer use. A removed stack whose
+// unusedSecrets are the host's saved generated values for roles it no
+// longer has, and those its roles no longer use. A removed stack whose
 // volume directory is still declared keeps its values, as the volumes may
-// hold data that uses them.
+// hold data that uses them, unless its role uses some of them.
 func unusedSecrets(repo *config.Repo, name string, cfg config.Config) []savedSecrets {
 	saved := repo.Inventory().Hosts[name].Generated
 	var unused []savedSecrets
 	for _, stack := range slices.Sorted(maps.Keys(saved)) {
 		names := slices.Sorted(maps.Keys(saved[stack]))
 		inUse := false
-		if i := slices.IndexFunc(cfg.Stacks, func(s config.Stack) bool { return s.Name == stack }); i >= 0 {
-			names, inUse = cfg.Stacks[i].Unused, true
-		} else {
-			dir := filepath.Join(config.VolumesDir, stack)
-			if slices.ContainsFunc(cfg.Volumes, func(v config.Volume) bool { return filepath.Dir(v.Path) == dir }) {
-				continue
-			}
+		if i := slices.IndexFunc(
+			cfg.Generated,
+			func(v config.GeneratedValues) bool { return v.Name == stack },
+		); i >= 0 {
+			names, inUse = cfg.Generated[i].Unused, true
+		}
+		// A role that uses none of them may be a removed stack's.
+		dir := filepath.Join(config.VolumesDir, stack)
+		if len(names) == len(saved[stack]) &&
+			slices.ContainsFunc(cfg.Volumes, func(v config.Volume) bool { return filepath.Dir(v.Path) == dir }) {
+			continue
 		}
 		if len(names) == 0 {
 			continue
@@ -371,12 +378,12 @@ type compiled struct {
 	remoteSources map[string]string
 }
 
-// savedSecrets are the generated values saved for one of a host's stacks.
+// savedSecrets are the generated values saved for one of a host's roles.
 type savedSecrets struct {
 	stack string
 	names []string
-	// inUse is set when the host still has the stack, which no longer
-	// uses these values.
+	// inUse is set when the host still has the role, which no longer uses
+	// these values.
 	inUse bool
 	drop  func() error
 }

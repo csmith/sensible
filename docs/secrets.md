@@ -95,11 +95,13 @@ $ sensible secret show roles/app/app.env.age
 
 ## Generated values
 
-A stack's compose file and `compose.env`, a migration's `on` and an OIDC
-client's `secret` can use `!generated <name>`, a random value that's made once
-per host and saved, encrypted, in `hosts.d/<host>.state.yml`. Every use of the
-name in the stack gets the same value, so a database password can be given to
-both the database and the app that uses it.
+A stack's compose file and `compose.env`, a migration's `on`, an OIDC
+client's `secret` and a file's [`values`](files.md#templates) can use
+`!generated <name>`, a random value that's made once per host and saved,
+encrypted, in `hosts.d/<host>.state.yml`. Every use of the name in a role
+gets the same value, so a database password can be given to both the database
+and the app that uses it, and an OIDC client's secret to the file its app
+reads it from. Each role has its own values.
 
 ```yaml
 # roles/app/docker-compose.yml
@@ -115,7 +117,7 @@ services:
 Values are 26 characters. `!generated <name> <length>` asks for at least that
 many, and every use must give the same length. A saved value that's too short
 is an error, not regenerated, so use a new name to get a longer one. Values
-a stack no longer uses, and those of stacks a host no longer has, are offered
+a role no longer uses, and those of roles a host no longer has, are offered
 for removal by `sensible prune`.
 
 ## Rendering without the identity
