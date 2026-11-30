@@ -107,6 +107,12 @@ channel as it is. Each has a `user`, a `channel`, a `property` path and a
 and `double`, and its `value`. A property shows as a change when its value
 or type differs.
 
+A `value` written as a list sets an array, each item having the setting's
+`type`. A list of one item is still an array, which differs from a single
+value of the same type, and an array shows as a change when its items, their
+order or their types differ. Setting an array leaves the properties below it
+as they are.
+
 ```yaml
 # roles/desktop/role.yml
 xfconf:
@@ -115,6 +121,11 @@ xfconf:
     property: /commands/custom/Super_L
     type: string
     value: /usr/bin/glauncher
+  - user: chris
+    channel: xfce4-panel
+    property: /panels/panel-1/plugin-ids
+    type: int
+    value: [23, 25, 2]
 ```
 
 While the user is logged in, Xfce holds its settings in memory, so the

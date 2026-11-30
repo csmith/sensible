@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -296,13 +297,29 @@ func xfconf(h Host) ([]host.Resource, error) {
 				c.Property,
 			)
 		}
-		value, err := host.NormalizeXfconf(c.Type, c.Value)
+		r := host.XfconfProperty{
+			User:     c.User,
+			Channel:  c.Channel,
+			Property: c.Property,
+			Type:     c.Type,
+			Array:    c.Value.Array,
+		}
+		var err error
+		if r.Array {
+			r.Items = make([]string, len(c.Value.Items))
+			for j, item := range c.Value.Items {
+				if r.Items[j], err = host.NormalizeXfconf(c.Type, item); err != nil {
+					break
+				}
+			}
+		} else {
+			r.Value, err = host.NormalizeXfconf(c.Type, c.Value.Value)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("host %s: xfconf[%d]: %w", h.Name, i, err)
 		}
-		r := host.XfconfProperty{User: c.User, Channel: c.Channel, Property: c.Property, Type: c.Type, Value: value}
 		if prev, ok := set[r.ID()]; ok {
-			if prev != r {
+			if !reflect.DeepEqual(prev, r) {
 				return nil, fmt.Errorf(
 					"host %s: xfconf property %s%s is set twice for %s",
 					h.Name,

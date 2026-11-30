@@ -2472,11 +2472,27 @@ func TestResources_xfconf(t *testing.T) {
 		Channel:  "xfce4-keyboard-shortcuts",
 		Property: "/commands/custom/Super_L",
 		Type:     "string",
-		Value:    "/usr/bin/glauncher",
+		Value:    config.XfconfValue{Value: "/usr/bin/glauncher"},
 	}
 	h.Config.Xfconf = []config.XfconfConfig{
 		prop,
-		{User: "alice", Channel: "xfwm4", Property: "/general/count", Type: "int", Value: "04"},
+		{
+			User:     "alice",
+			Channel:  "xfwm4",
+			Property: "/general/count",
+			Type:     "int",
+			Value:    config.XfconfValue{Value: "04"},
+		},
+		{
+			User:     "alice",
+			Channel:  "xfce4-panel",
+			Property: "/panels",
+			Type:     "int",
+			Value: config.XfconfValue{
+				Array: true,
+				Items: []string{"02", "1"},
+			},
+		},
 		prop,
 	}
 
@@ -2493,6 +2509,10 @@ func TestResources_xfconf(t *testing.T) {
 	r, ok := find[host.XfconfProperty](rs, want.ID())
 	require.True(t, ok)
 	assert.Equal(t, want, r)
+	panels, ok := find[host.XfconfProperty](rs, "xfconf:alice:xfce4-panel/panels")
+	require.True(t, ok)
+	assert.True(t, panels.Array)
+	assert.Equal(t, []string{"2", "1"}, panels.Items)
 	record := host.XfconfRecord("alice", "xfce4-keyboard-shortcuts", "/commands/custom/Super_L").ID()
 	assert.Less(t, slices.Index(got, "dir:"+host.XfconfRecords), slices.Index(got, record))
 	assert.Less(
@@ -2504,14 +2524,26 @@ func TestResources_xfconf(t *testing.T) {
 }
 
 func TestResources_xfconfErrors(t *testing.T) {
-	valid := config.XfconfConfig{User: "alice", Channel: "xfwm4", Property: "/general/count", Type: "int", Value: "4"}
+	valid := config.XfconfConfig{
+		User:     "alice",
+		Channel:  "xfwm4",
+		Property: "/general/count",
+		Type:     "int",
+		Value:    config.XfconfValue{Value: "4"},
+	}
 	tests := map[string]func(c *config.XfconfConfig){
 		"missing user":     func(c *config.XfconfConfig) { c.User = "" },
 		"bad channel":      func(c *config.XfconfConfig) { c.Channel = "a/b" },
 		"relative":         func(c *config.XfconfConfig) { c.Property = "general/count" },
 		"empty component":  func(c *config.XfconfConfig) { c.Property = "/general//count" },
 		"unknown type":     func(c *config.XfconfConfig) { c.Type = "array" },
-		"value not a type": func(c *config.XfconfConfig) { c.Value = "four" },
+		"value not a type": func(c *config.XfconfConfig) { c.Value.Value = "four" },
+		"item not a type": func(c *config.XfconfConfig) {
+			c.Value = config.XfconfValue{
+				Array: true,
+				Items: []string{"4", "four"},
+			}
+		},
 	}
 	for name, mutate := range tests {
 		t.Run(
@@ -2529,7 +2561,10 @@ func TestResources_xfconfErrors(t *testing.T) {
 
 	h := testHost(archLinux)
 	other := valid
-	other.Value = "5"
+	other.Value = config.XfconfValue{
+		Array: true,
+		Items: []string{"4"},
+	}
 	h.Config.Xfconf = []config.XfconfConfig{valid, other}
 	_, err := Resources(h)
 	assert.ErrorContains(t, err, "set twice")

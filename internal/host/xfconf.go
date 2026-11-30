@@ -20,7 +20,7 @@ func (r XfconfProperty) Check(ctx context.Context, sys Sys) (Change, error) {
 	if err != nil {
 		return Change{}, err
 	}
-	want, err := NormalizeXfconf(r.Type, r.Value)
+	want, err := r.value()
 	if err != nil {
 		return Change{}, err
 	}
@@ -31,11 +31,11 @@ func (r XfconfProperty) Check(ctx context.Context, sys Sys) (Change, error) {
 	name := r.Channel + r.Property
 	switch {
 	case got == nil:
-		return drift(fmt.Sprintf("%s: unset → %s %s\n", name, r.Type, want)), nil
-	case got.typ != r.Type:
-		return drift(fmt.Sprintf("%s: %s %s → %s %s\n", name, got.typ, got.value, r.Type, want)), nil
-	case got.value != want:
-		return drift(fmt.Sprintf("%s: %s → %s\n", name, got.value, want)), nil
+		return drift(fmt.Sprintf("%s: unset → %s\n", name, want)), nil
+	case got.typ == want.typ && got.typ != "array" && got.value != want.value:
+		return drift(fmt.Sprintf("%s: %s → %s\n", name, got.value, want.value)), nil
+	case !got.equal(want):
+		return drift(fmt.Sprintf("%s: %s → %s\n", name, got, want)), nil
 	}
 	return Change{InSync: true}, nil
 }
@@ -45,11 +45,27 @@ func (r XfconfProperty) Apply(ctx context.Context, sys Sys) error {
 	if err != nil {
 		return err
 	}
-	value, err := NormalizeXfconf(r.Type, r.Value)
+	v, err := r.value()
 	if err != nil {
 		return err
 	}
-	return store.set(ctx, r.Property, xfconfValue{typ: r.Type, value: value})
+	return store.set(ctx, r.Property, v)
+}
+
+func (r XfconfProperty) value() (xfconfValue, error) {
+	if !r.Array {
+		value, err := NormalizeXfconf(r.Type, r.Value)
+		return xfconfValue{typ: r.Type, value: value}, err
+	}
+	v := xfconfValue{typ: "array"}
+	for _, item := range r.Items {
+		value, err := NormalizeXfconf(r.Type, item)
+		if err != nil {
+			return xfconfValue{}, err
+		}
+		v.items = append(v.items, xfconfValue{typ: r.Type, value: value})
+	}
+	return v, nil
 }
 
 // XfconfRecords holds an XfconfRecord for each property sensible has set.
@@ -175,9 +191,26 @@ var xfconfSignatures = map[string]string{
 	"double": "d",
 }
 
+// xfconfValue is a property's value, or an array of them.
 type xfconfValue struct {
 	typ   string
 	value string
+	items []xfconfValue
+}
+
+func (v xfconfValue) String() string {
+	if v.typ != "array" {
+		return v.typ + " " + v.value
+	}
+	items := make([]string, len(v.items))
+	for i, item := range v.items {
+		items[i] = item.String()
+	}
+	return "[" + strings.Join(items, ", ") + "]"
+}
+
+func (v xfconfValue) equal(o xfconfValue) bool {
+	return v.typ == o.typ && v.value == o.value && slices.EqualFunc(v.items, o.items, xfconfValue.equal)
 }
 
 // xfconfStore is where a user's channel is read and changed: their
@@ -260,7 +293,16 @@ func (b xfconfBus) get(ctx context.Context, property string) (*xfconfValue, erro
 }
 
 func (b xfconfBus) set(ctx context.Context, property string, v xfconfValue) error {
-	_, err := b.xfconf(ctx, "SetProperty", "ssv", b.channel, property, xfconfSignatures[v.typ], v.value)
+	args := []string{"ssv", b.channel, property}
+	if v.typ == "array" {
+		args = append(args, "av", strconv.Itoa(len(v.items)))
+		for _, item := range v.items {
+			args = append(args, xfconfSignatures[item.typ], item.value)
+		}
+	} else {
+		args = append(args, xfconfSignatures[v.typ], v.value)
+	}
+	_, err := b.xfconf(ctx, "SetProperty", args...)
 	return err
 }
 
@@ -297,14 +339,12 @@ func (b xfconfBus) runtimeDir() string {
 }
 
 // busctlValue reads the single value busctl's JSON output holds, unwrapping
-// a variant. Its type is xfconf's name for it, or the D-Bus signature of
-// one sensible doesn't set.
+// a variant.
 func busctlValue(out string) (xfconfValue, error) {
-	type value struct {
+	var reply struct {
 		Type string          `json:"type"`
 		Data json.RawMessage `json:"data"`
 	}
-	var reply value
 	if err := json.Unmarshal([]byte(out), &reply); err != nil {
 		return xfconfValue{}, fmt.Errorf("parsing busctl output %q: %w", out, err)
 	}
@@ -312,22 +352,53 @@ func busctlValue(out string) (xfconfValue, error) {
 	if err := json.Unmarshal(reply.Data, &data); err != nil || len(data) != 1 {
 		return xfconfValue{}, fmt.Errorf("busctl output %q doesn't hold one value", out)
 	}
-	v := value{Type: reply.Type, Data: data[0]}
-	if v.Type == "v" {
-		if err := json.Unmarshal(v.Data, &v); err != nil {
-			return xfconfValue{}, fmt.Errorf("parsing busctl output %q: %w", out, err)
-		}
+	v, err := busctlData(reply.Type, data[0])
+	if err != nil {
+		return xfconfValue{}, fmt.Errorf("parsing busctl output %q: %w", out, err)
 	}
-	typ := v.Type
-	for name, sig := range xfconfSignatures {
-		if sig == v.Type {
+	return v, nil
+}
+
+// busctlData reads a value of the D-Bus signature from busctl's JSON. Its
+// type is xfconf's name for it, "array" for an array of variants, or the
+// signature of one sensible doesn't set.
+func busctlData(sig string, data json.RawMessage) (xfconfValue, error) {
+	type variant struct {
+		Type string          `json:"type"`
+		Data json.RawMessage `json:"data"`
+	}
+	switch sig {
+	case "v":
+		var v variant
+		if err := json.Unmarshal(data, &v); err != nil {
+			return xfconfValue{}, err
+		}
+		return busctlData(v.Type, v.Data)
+	case "av":
+		var items []variant
+		if err := json.Unmarshal(data, &items); err != nil {
+			return xfconfValue{}, err
+		}
+		v := xfconfValue{typ: "array"}
+		for _, item := range items {
+			iv, err := busctlData(item.Type, item.Data)
+			if err != nil {
+				return xfconfValue{}, err
+			}
+			v.items = append(v.items, iv)
+		}
+		return v, nil
+	}
+	typ := sig
+	for name, s := range xfconfSignatures {
+		if s == sig {
 			typ = name
 		}
 	}
 	var s string
-	if err := json.Unmarshal(v.Data, &s); err != nil {
+	if err := json.Unmarshal(data, &s); err != nil {
 		// Numbers and booleans are as they're written.
-		s = string(v.Data)
+		s = string(data)
 	}
 	if normal, err := NormalizeXfconf(typ, s); err == nil {
 		s = normal
@@ -360,14 +431,10 @@ func (f xfconfFile) get(_ context.Context, property string) (*xfconfValue, error
 	if node == nil {
 		return nil, nil
 	}
-	typ := node.attr("type")
-	if typ == "" || typ == "empty" {
+	if typ := node.attr("type"); typ == "" || typ == "empty" {
 		return nil, nil
 	}
-	v := xfconfValue{typ: typ, value: node.attr("value")}
-	if normal, err := NormalizeXfconf(typ, v.value); err == nil {
-		v.value = normal
-	}
+	v := node.value()
 	return &v, nil
 }
 
@@ -393,9 +460,23 @@ func (f xfconfFile) set(_ context.Context, property string, v xfconfValue) error
 	}
 	node := root.find(property, true)
 	node.setAttr("type", v.typ)
-	node.setAttr("value", v.value)
-	// An array's items.
+	// An array's items come before any properties below it, as xfconfd
+	// writes them.
 	node.Nodes = slices.DeleteFunc(node.Nodes, func(c xfconfNode) bool { return c.XMLName.Local == "value" })
+	if v.typ == "array" {
+		node.Attrs = slices.DeleteFunc(node.Attrs, func(a xml.Attr) bool { return a.Name.Local == "value" })
+		nodes := make([]xfconfNode, len(v.items), len(v.items)+len(node.Nodes))
+		for i, item := range v.items {
+			nodes[i] = xfconfNode{
+				XMLName: xml.Name{Local: "value"},
+			}
+			nodes[i].setAttr("type", item.typ)
+			nodes[i].setAttr("value", item.value)
+		}
+		node.Nodes = append(nodes, node.Nodes...)
+	} else {
+		node.setAttr("value", v.value)
+	}
 	return f.write(root)
 }
 
@@ -539,6 +620,22 @@ func (n *xfconfNode) find(property string, create bool) *xfconfNode {
 		node = next
 	}
 	return node
+}
+
+// value reads the property's value, or an array's item.
+func (n *xfconfNode) value() xfconfValue {
+	v := xfconfValue{typ: n.attr("type"), value: n.attr("value")}
+	if v.typ == "array" {
+		v.value = ""
+		for _, c := range n.Nodes {
+			if c.XMLName.Local == "value" {
+				v.items = append(v.items, c.value())
+			}
+		}
+	} else if normal, err := NormalizeXfconf(v.typ, v.value); err == nil {
+		v.value = normal
+	}
+	return v
 }
 
 func (n *xfconfNode) remove(name string) {

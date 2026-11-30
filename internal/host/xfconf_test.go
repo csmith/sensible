@@ -86,6 +86,87 @@ func TestXfconfProperty_ComparesTypedValues(t *testing.T) {
 	assert.Equal(t, "xfwm4/general/workspace_count: int 4 → uint 4\n", change.Diff)
 }
 
+const alicePanel = "/home/alice/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
+
+func panelProp(property, typ string, items ...string) XfconfProperty {
+	return XfconfProperty{
+		User:     "alice",
+		Channel:  "xfce4-panel",
+		Property: property,
+		Type:     typ,
+		Array:    true,
+		Items:    items,
+	}
+}
+
+func TestXfconfProperty_ComparesArrays(t *testing.T) {
+	sys := newTestSys(t)
+	sys.write(alicePanel, fixture(t, "panel.xml"))
+	ctx := withRunState(context.Background(), newRunState())
+
+	for _, r := range []XfconfProperty{
+		panelProp("/panels", "int", "1"),
+		panelProp("/panels/panel-1/plugin-ids", "int", "23", "25", "2"),
+	} {
+		change, err := r.Check(ctx, sys)
+		require.NoError(t, err)
+		assert.True(t, change.InSync, change.Diff)
+	}
+
+	tests := []struct {
+		r    XfconfProperty
+		diff string
+	}{
+		{
+			panelProp("/panels/panel-1/plugin-ids", "int", "23", "2", "25"),
+			"[int 23, int 25, int 2] → [int 23, int 2, int 25]",
+		},
+		{
+			panelProp("/panels/panel-1/plugin-ids", "uint", "23", "25", "2"),
+			"[int 23, int 25, int 2] → [uint 23, uint 25, uint 2]",
+		},
+		{
+			panelProp("/panels/panel-1/plugin-ids", "int", "23", "25"),
+			"[int 23, int 25, int 2] → [int 23, int 25]",
+		},
+		{
+			XfconfProperty{User: "alice", Channel: "xfce4-panel", Property: "/panels", Type: "int", Value: "1"},
+			"[int 1] → int 1",
+		},
+		{
+			panelProp("/panels/panel-1/size", "int", "28"),
+			"uint 28 → [int 28]",
+		},
+	}
+	for _, tt := range tests {
+		change, err := tt.r.Check(ctx, sys)
+		require.NoError(t, err)
+		assert.Equal(t, "xfce4-panel"+tt.r.Property+": "+tt.diff+"\n", change.Diff)
+	}
+}
+
+func TestXfconfProperty_WritesArrays(t *testing.T) {
+	sys := newTestSys(t)
+	sys.write(alicePanel, fixture(t, "panel.xml"))
+
+	checkApply(t, sys, panelProp("/panels", "int", "1", "2"))
+	checkApply(t, sys, panelProp("/panels/panel-1/size", "int", "28"))
+	checkApply(t, sys, panelProp("/panels/panel-2/plugin-ids", "int"))
+	checkApply(
+		t,
+		sys,
+		XfconfProperty{
+			User:     "alice",
+			Channel:  "xfce4-panel",
+			Property: "/panels/panel-1/plugin-ids",
+			Type:     "int",
+			Value:    "4",
+		},
+	)
+
+	assert.Equal(t, fixture(t, "panel.golden.xml"), sys.read(alicePanel))
+}
+
 func TestXfconfProperty_SetsThroughRunningSession(t *testing.T) {
 	sys := newTestSys(t)
 	uid := os.Getuid()
@@ -124,6 +205,28 @@ func TestXfconfProperty_SetsThroughRunningSession(t *testing.T) {
 	assert.False(t, sys.exists(aliceShortcuts))
 }
 
+func TestXfconfProperty_SetsArrayThroughRunningSession(t *testing.T) {
+	sys := newTestSys(t)
+	sys.write(fmt.Sprintf("/run/user/%d/bus", os.Getuid()), "")
+	const xfconf = "busctl --user --json=short call org.xfce.Xfconf /org/xfce/Xfconf org.xfce.Xfconf "
+	sys.on("busctl --user --json=short call org.freedesktop.DBus *", `{"type":"b","data":[true]}`, 0)
+	sys.on(xfconf+"PropertyExists *", `{"type":"b","data":[true]}`, 0)
+	value := `{"type":"v","data":[{"type":"av","data":[{"type":"i","data":23},{"type":"i","data":2}]}]}`
+	sys.commands[xfconf+"GetProperty ss xfce4-panel /panels/panel-1/plugin-ids"] = func(Cmd) Result {
+		return Result{Stdout: value}
+	}
+	sys.commands[xfconf+
+		"SetProperty ssv xfce4-panel /panels/panel-1/plugin-ids av 3 i 23 i 25 i 2"] = func(Cmd) Result {
+		value = `{"type":"v","data":[{"type":"av","data":[` +
+			`{"type":"i","data":23},{"type":"i","data":25},{"type":"i","data":2}]}]}`
+		return Result{}
+	}
+
+	change := checkApply(t, sys, panelProp("/panels/panel-1/plugin-ids", "int", "23", "25", "2"))
+
+	assert.Equal(t, "xfce4-panel/panels/panel-1/plugin-ids: [int 23, int 2] → [int 23, int 25, int 2]\n", change.Diff)
+}
+
 func TestXfconfProperty_WritesFileWithoutXfconfd(t *testing.T) {
 	sys := newTestSys(t)
 	sys.write(fmt.Sprintf("/run/user/%d/bus", os.Getuid()), "")
@@ -160,7 +263,21 @@ func TestBusctlValue(t *testing.T) {
 		},
 		{
 			`{"type":"v","data":[{"type":"av","data":[]}]}`,
-			xfconfValue{typ: "av", value: "[]"},
+			xfconfValue{typ: "array"},
+		},
+		{
+			`{"type":"v","data":[{"type":"av","data":[{"type":"i","data":23},{"type":"s","data":"a b"}]}]}`,
+			xfconfValue{
+				typ: "array",
+				items: []xfconfValue{
+					{typ: "int", value: "23"},
+					{typ: "string", value: "a b"},
+				},
+			},
+		},
+		{
+			`{"type":"v","data":[{"type":"as","data":["a"]}]}`,
+			xfconfValue{typ: "as", value: `["a"]`},
 		},
 		{
 			`{"type":"b","data":[true]}`,

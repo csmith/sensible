@@ -532,9 +532,13 @@ type XfconfProperty struct {
 	Channel string `json:"channel"`
 	// Property is its path, e.g. "/commands/custom/Super_L".
 	Property string `json:"property"`
-	// Type is one NormalizeXfconf takes, e.g. "string" or "uint".
+	// Type is one NormalizeXfconf takes, e.g. "string" or "uint". An array's
+	// items each have it.
 	Type  string `json:"type"`
 	Value string `json:"value"`
+	// Array sets an array property, holding Items, in place of Value.
+	Array bool     `json:"array,omitempty"`
+	Items []string `json:"items,omitempty"`
 }
 
 // DisownedXfconf warns about the properties recorded in XfconfRecords that

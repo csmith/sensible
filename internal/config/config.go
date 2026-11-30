@@ -388,9 +388,25 @@ type XfconfConfig struct {
 	User    string `yaml:"user"`
 	Channel string `yaml:"channel"`
 	// Property is its path, e.g. "/commands/custom/Super_L".
-	Property string `yaml:"property"`
-	Type     string `yaml:"type"`
-	Value    string `yaml:"value"`
+	Property string      `yaml:"property"`
+	Type     string      `yaml:"type"`
+	Value    XfconfValue `yaml:"value"`
+}
+
+// XfconfValue is an xfconf setting's value, which a list makes an array.
+type XfconfValue struct {
+	Value string
+	Array bool
+	Items []string
+}
+
+func (v *XfconfValue) UnmarshalYAML(ctx context.Context, node ast.Node) error {
+	if _, ok := node.(*ast.SequenceNode); ok {
+		*v = XfconfValue{Array: true}
+		return decode(ctx, node, &v.Items)
+	}
+	*v = XfconfValue{}
+	return decode(ctx, node, &v.Value)
 }
 
 // LeftoversConfig acknowledges what sensible finds on a host but didn't put

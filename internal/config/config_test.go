@@ -2170,15 +2170,49 @@ func TestHostConfig_xfconfValuesAreStrings(t *testing.T) {
 			"roles/a/role.yml": "xfconf:\n" +
 				"  - {user: chris, channel: xfwm4, property: /general/count, type: int, value: 4}\n",
 			"roles/b/role.yml": "xfconf:\n" +
-				"  - {user: chris, channel: xfwm4, property: /general/snap, type: bool, value: true}\n",
+				"  - {user: chris, channel: xfwm4, property: /general/snap, type: bool, value: true}\n" +
+				"  - {user: chris, channel: xfce4-panel, property: /panels, type: int, value: [1, 2]}\n" +
+				"  - {user: chris, channel: xfce4-panel, property: /one, type: int, value: [3]}\n",
 		},
 	).open(t).HostConfig("alpha", "debian")
 	require.NoError(t, err)
 	assert.Equal(
 		t,
 		[]XfconfConfig{
-			{User: "chris", Channel: "xfwm4", Property: "/general/count", Type: "int", Value: "4"},
-			{User: "chris", Channel: "xfwm4", Property: "/general/snap", Type: "bool", Value: "true"},
+			{
+				User:     "chris",
+				Channel:  "xfwm4",
+				Property: "/general/count",
+				Type:     "int",
+				Value:    XfconfValue{Value: "4"},
+			},
+			{
+				User:     "chris",
+				Channel:  "xfwm4",
+				Property: "/general/snap",
+				Type:     "bool",
+				Value:    XfconfValue{Value: "true"},
+			},
+			{
+				User:     "chris",
+				Channel:  "xfce4-panel",
+				Property: "/panels",
+				Type:     "int",
+				Value: XfconfValue{
+					Array: true,
+					Items: []string{"1", "2"},
+				},
+			},
+			{
+				User:     "chris",
+				Channel:  "xfce4-panel",
+				Property: "/one",
+				Type:     "int",
+				Value: XfconfValue{
+					Array: true,
+					Items: []string{"3"},
+				},
+			},
 		},
 		c.Xfconf,
 	)

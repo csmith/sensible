@@ -1,0 +1,26 @@
+<?xml version="1.1" encoding="UTF-8"?>
+
+<channel name="xfce4-panel" version="1.0">
+  <property name="configver" type="int" value="2"></property>
+  <property name="panels" type="array">
+    <value type="int" value="1"></value>
+    <value type="int" value="2"></value>
+    <property name="dark-mode" type="bool" value="true"></property>
+    <property name="panel-1" type="empty">
+      <property name="size" type="array">
+        <value type="int" value="28"></value>
+      </property>
+      <property name="plugin-ids" type="int" value="4"></property>
+    </property>
+    <property name="panel-2" type="empty">
+      <property name="plugin-ids" type="array"></property>
+    </property>
+  </property>
+  <property name="plugins" type="empty">
+    <property name="plugin-25" type="string" value="systray">
+      <property name="known-items" type="array">
+        <value type="string" value="nm-applet"></value>
+      </property>
+    </property>
+  </property>
+</channel>
