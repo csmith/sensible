@@ -476,7 +476,8 @@ func (r *Runner) Execute(ctx context.Context, targets []target, yes bool) error 
 	}
 
 	var oidc oidcPlan
-	if slices.ContainsFunc(runs, func(h *hostRun) bool { return len(h.oidcClients) > 0 || len(h.oidcAPIs) > 0 }) {
+	if r.OIDCSettings.PocketID.MetadataDocumentURLs != nil ||
+		slices.ContainsFunc(runs, func(h *hostRun) bool { return len(h.oidcClients) > 0 || len(h.oidcAPIs) > 0 }) {
 		t := out.beginSection("Resolving OIDC changes")
 		oidc = r.planOIDC(ctx, runs)
 		out.finish(t, out.crossHostLines(oidc.lines(), nil, oidc.errs, oidc.unchanged)...)

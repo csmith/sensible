@@ -17,6 +17,11 @@ type oidcAPI struct {
 	id, name string
 	// permissions are in key order.
 	permissions []oidcPermission
+	// metadataClients is whether clients registered with a metadata document
+	// may call the API, with the keys of the permissions they're granted in
+	// metadataPermissions, in order.
+	metadataClients     bool
+	metadataPermissions []string
 }
 
 // oidcPermission is one of an API's permissions. Its id is the provider's,
@@ -105,6 +110,9 @@ type oidcAPIChange struct {
 	lines         []string
 
 	create, rename, setPermissions, record bool
+	// setMetadataAccess is set to give clients registered with a metadata
+	// document the access in want.
+	setMetadataAccess bool
 }
 
 // planAPI compares the API that h declares with the provider's, existing,
@@ -133,6 +141,10 @@ func planAPI(
 			oidcPermission{key: key, name: perm.Name, description: perm.Description},
 		)
 	}
+	metadata := cfg.MetadataDocumentClients != nil
+	if metadata {
+		c.want.metadataClients, c.want.metadataPermissions = true, sortedSet(*cfg.MetadataDocumentClients)
+	}
 	for _, client := range slices.Sorted(maps.Keys(cfg.Clients)) {
 		c.grants[client] = oidcGrant{client: true, clientPermissions: sortedSet(cfg.Clients[client])}
 	}
@@ -160,6 +172,7 @@ func planAPI(
 
 	if existing == nil {
 		c.create, c.setPermissions, c.record = true, len(c.want.permissions) > 0, true
+		c.setMetadataAccess = metadata
 		c.grant = slices.Sorted(maps.Keys(c.grants))
 		c.lines = []string{"+ api " + identifier}
 		return c, nil
@@ -176,6 +189,9 @@ func planAPI(
 		return nil, err
 	}
 	c.planGrants(existing, grants)
+	if metadata {
+		c.planMetadataAccess(existing)
+	}
 	if from != nil || !slices.Contains(h.oidc.apis, identifier) {
 		c.record = true
 		before := "none"
@@ -265,6 +281,27 @@ func (c *oidcAPIChange) planGrants(existing *oidcAPI, grants map[string]oidcGran
 	}
 }
 
+// planMetadataAccess notes whether existing gives clients registered with a
+// metadata document other access than is declared.
+func (c *oidcAPIChange) planMetadataAccess(existing *oidcAPI) {
+	if existing.metadataClients && slices.Equal(existing.metadataPermissions, c.want.metadataPermissions) {
+		return
+	}
+	c.setMetadataAccess = true
+	c.lines = append(
+		c.lines,
+		"~ api "+c.identifier+"  metadata_document_clients: "+
+			metadataAccess(existing)+" → "+metadataAccess(&c.want),
+	)
+}
+
+func metadataAccess(a *oidcAPI) string {
+	if !a.metadataClients {
+		return "none"
+	}
+	return cmp.Or(strings.Join(a.metadataPermissions, ", "), "no permissions")
+}
+
 func (c *oidcAPIChange) apply(ctx context.Context) error {
 	p, id := c.provider, c.want.id
 	switch {
@@ -296,6 +333,15 @@ func (c *oidcAPIChange) apply(ctx context.Context) error {
 		}
 		if err != nil {
 			return fmt.Errorf("client %s: %w", client, err)
+		}
+	}
+	if c.setMetadataAccess {
+		ids, err := permissionIDList(permissionIDs, c.want.metadataPermissions)
+		if err == nil {
+			err = p.SetMetadataDocumentAccess(ctx, id, c.want.metadataClients, ids)
+		}
+		if err != nil {
+			return fmt.Errorf("metadata_document_clients: %w", err)
 		}
 	}
 	for _, client := range c.revoke {

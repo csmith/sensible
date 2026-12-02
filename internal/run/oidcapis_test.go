@@ -19,12 +19,14 @@ type fakePermission struct {
 	Key         string `json:"key"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	CIMD        bool   `json:"allowedForCimdClients"`
 }
 
 type fakeAPI struct {
 	ID          string           `json:"id"`
 	Name        string           `json:"name"`
 	Resource    string           `json:"resource"`
+	CIMD        bool             `json:"allowCimdClients"`
 	Permissions []fakePermission `json:"permissions"`
 }
 
@@ -42,6 +44,7 @@ func (f *fakePocketID) routeAPIs(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/apis/{id}/clients", f.api(f.listGrants))
 	mux.HandleFunc("PUT /api/apis/{id}/clients/{client}", f.api(f.grant))
 	mux.HandleFunc("DELETE /api/apis/{id}/clients/{client}", f.api(f.revoke))
+	mux.HandleFunc("PUT /api/apis/{id}/cimd-access", f.api(f.setCIMDAccess))
 }
 
 // api serves a request about an existing API.
@@ -95,19 +98,22 @@ func (f *fakePocketID) deleteAPI(w http.ResponseWriter, _ *http.Request, a *fake
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// setPermissions keeps the IDs of the permissions whose keys stay, and drops
-// grants of those that go.
+// setPermissions keeps the IDs and metadata document client access of the
+// permissions whose keys stay, and drops grants of those that go.
 func (f *fakePocketID) setPermissions(w http.ResponseWriter, r *http.Request, a *fakeAPI) {
 	var body struct {
 		Permissions []fakePermission `json:"permissions"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	ids := map[string]string{}
+	cimd := map[string]bool{}
 	for _, p := range a.Permissions {
 		ids[p.Key] = p.ID
+		cimd[p.Key] = p.CIMD
 	}
 	kept := map[string]bool{}
 	for i, p := range body.Permissions {
+		body.Permissions[i].CIMD = cimd[p.Key]
 		if body.Permissions[i].ID = ids[p.Key]; body.Permissions[i].ID == "" {
 			f.nextID++
 			body.Permissions[i].ID = "perm" + strconv.Itoa(f.nextID)
@@ -167,6 +173,37 @@ func (f *fakePocketID) grant(w http.ResponseWriter, r *http.Request, a *fakeAPI)
 		clientPermissions: body.ClientPermissionIDs,
 	}
 	writeJSON(w, http.StatusOK, body)
+}
+
+// setCIMDAccess keeps which permissions metadata document clients are
+// granted while their access is off, as Pocket ID does.
+func (f *fakePocketID) setCIMDAccess(w http.ResponseWriter, r *http.Request, a *fakeAPI) {
+	var body struct {
+		Enabled       bool     `json:"enabled"`
+		PermissionIDs []string `json:"permissionIds"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	a.CIMD = body.Enabled
+	for i, p := range a.Permissions {
+		a.Permissions[i].CIMD = slices.Contains(body.PermissionIDs, p.ID)
+	}
+	writeJSON(w, http.StatusOK, a)
+}
+
+// cimdKeys are the keys of the permissions metadata document clients are
+// granted on the API with the identifier, or nil if they can't call it.
+func (f *fakePocketID) cimdKeys(identifier string) []string {
+	a := f.apis[identifier]
+	if !a.CIMD {
+		return nil
+	}
+	keys := []string{}
+	for _, p := range a.Permissions {
+		if p.CIMD {
+			keys = append(keys, p.Key)
+		}
+	}
+	return keys
 }
 
 func (f *fakePocketID) revoke(w http.ResponseWriter, r *http.Request, a *fakeAPI) {
@@ -571,4 +608,96 @@ func TestPrune_offersOIDCAPIsNoLongerDeclared(t *testing.T) {
 	assert.Equal(t, []string{"Remove OIDC API " + testIdentifier + " from acidburn? [y/N] "}, f.confirmed)
 	assert.Empty(t, f.pocketID.apis)
 	assert.Empty(t, f.apiRecords["acidburn"])
+}
+
+func TestExecute_oidcAPIGivesMetadataDocumentClientsAccess(t *testing.T) {
+	tests := []struct {
+		name     string
+		existing func(a *fakeAPI)
+		grant    *config.Set
+		want     string
+		keys     []string
+	}{
+		{
+			"turned on",
+			nil,
+			&config.Set{"read"},
+			"~ api " + testIdentifier + "  metadata_document_clients: none → read\n",
+			[]string{"read"},
+		},
+		{
+			"turned on with no permissions",
+			func(a *fakeAPI) { a.Permissions[0].CIMD = true },
+			&config.Set{},
+			"~ api " + testIdentifier + "  metadata_document_clients: none → no permissions\n",
+			[]string{},
+		},
+		{
+			"permissions changed",
+			func(a *fakeAPI) { a.CIMD, a.Permissions[0].CIMD = true, true },
+			&config.Set{"write", "read"},
+			"~ api " + testIdentifier + "  metadata_document_clients: read → read, write\n",
+			[]string{"read", "write"},
+		},
+		{
+			"already as declared",
+			func(a *fakeAPI) { a.CIMD, a.Permissions[1].CIMD = true, true },
+			&config.Set{"write"},
+			"✓ 1 unchanged\n",
+			[]string{"write"},
+		},
+		{
+			"left out",
+			func(a *fakeAPI) { a.CIMD, a.Permissions[1].CIMD = true, true },
+			nil,
+			"✓ 1 unchanged\n",
+			[]string{"write"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(
+			tt.name,
+			func(t *testing.T) {
+				f := newOIDCFixture(t)
+				f.existing("app", nil, "ours")
+				f.existingAPI(tt.existing)
+				f.manageAPI()
+				api := testAPI
+				api.MetadataDocumentClients = tt.grant
+				f.declaredAPIs["acidburn"] = map[string]config.OIDCAPIConfig{testIdentifier: api}
+
+				err := f.runner.Execute(
+					t.Context(),
+					[]target{
+						f.target("acidburn", &fakeAgent{}),
+					},
+					true,
+				)
+
+				require.NoError(t, err)
+				assert.Contains(t, f.out.String(), "> Resolving OIDC changes\n  "+tt.want)
+				assert.Equal(t, tt.keys, f.pocketID.cimdKeys(testIdentifier))
+			},
+		)
+	}
+}
+
+func TestExecute_oidcAPIIsCreatedWithMetadataDocumentClientsAccessToNewPermissions(t *testing.T) {
+	f := newOIDCFixture(t)
+	f.existing("app", nil, "ours")
+	api := testAPI
+	api.MetadataDocumentClients = &config.Set{"read", "write"}
+	f.declaredAPIs["acidburn"] = map[string]config.OIDCAPIConfig{testIdentifier: api}
+
+	err := f.runner.Execute(
+		t.Context(),
+		[]target{
+			f.target("acidburn", &fakeAgent{}),
+		},
+		true,
+	)
+
+	require.NoError(t, err)
+	assert.Contains(t, f.out.String(), "> Resolving OIDC changes\n  + api "+testIdentifier+"\n\n")
+	assert.Equal(t, []string{"read", "write"}, f.pocketID.cimdKeys(testIdentifier))
 }

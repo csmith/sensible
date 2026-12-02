@@ -811,6 +811,11 @@ func TestOpen(t *testing.T) {
 			"sensible.yml: oidc.provider isn't set",
 		},
 		{
+			"OIDC metadata document URLs without a provider",
+			map[string]string{"sensible.yml": "oidc:\n  pocketid:\n    metadata_document_urls: []\n"},
+			"sensible.yml: oidc.provider isn't set",
+		},
+		{
 			"Pocket ID without an API key",
 			map[string]string{
 				"sensible.yml": "oidc:\n  provider: pocketid\n  pocketid:\n    url: https://id.example.com\n",

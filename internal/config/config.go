@@ -562,6 +562,10 @@ type OIDCAPIConfig struct {
 	// Users are the IDs of the OIDC clients that may call the API on behalf
 	// of signed-in users, each with the keys of the permissions it's granted.
 	Users map[string]Set `yaml:"users"`
+	// MetadataDocumentClients are the keys of the permissions every client
+	// registered with a metadata document is granted. Nil leaves the
+	// provider's setting as it is.
+	MetadataDocumentClients *Set `yaml:"metadata_document_clients"`
 }
 
 type OIDCPermissionConfig struct {
@@ -595,24 +599,41 @@ func (c *Config) finishOIDCAPIs() error {
 				api.Permissions[key] = p
 			}
 		}
-		for _, g := range []struct {
-			field  string
-			grants map[string]Set
-		}{
-			{"clients", api.Clients},
-			{"users", api.Users},
-		} {
-			for _, client := range slices.Sorted(maps.Keys(g.grants)) {
-				for _, key := range g.grants[client] {
-					if _, ok := api.Permissions[key]; !ok {
-						return fmt.Errorf("oidc_apis.%s.%s.%s: no permission %q", id, g.field, client, key)
-					}
-				}
-			}
+		if err := api.checkGrants(); err != nil {
+			return fmt.Errorf("oidc_apis.%s.%w", id, err)
 		}
 		apis[trimmed] = api
 	}
 	c.OIDCAPIs = apis
+	return nil
+}
+
+// checkGrants checks that the API's grants are of its permissions.
+func (api OIDCAPIConfig) checkGrants() error {
+	check := func(field string, keys Set) error {
+		for _, key := range keys {
+			if _, ok := api.Permissions[key]; !ok {
+				return fmt.Errorf("%s: no permission %q", field, key)
+			}
+		}
+		return nil
+	}
+	for _, g := range []struct {
+		field  string
+		grants map[string]Set
+	}{
+		{"clients", api.Clients},
+		{"users", api.Users},
+	} {
+		for _, client := range slices.Sorted(maps.Keys(g.grants)) {
+			if err := check(g.field+"."+client, g.grants[client]); err != nil {
+				return err
+			}
+		}
+	}
+	if api.MetadataDocumentClients != nil {
+		return check("metadata_document_clients", *api.MetadataDocumentClients)
+	}
 	return nil
 }
 
@@ -1122,12 +1143,16 @@ type PocketIDSettings struct {
 	// URL is where Pocket ID is served, e.g. "https://id.example.com".
 	URL    string `yaml:"url"`
 	APIKey Secret `yaml:"api_key"`
+	// MetadataDocumentURLs are the URLs, or patterns, of the metadata
+	// documents that clients may identify themselves with. Nil leaves the
+	// provider's setting as it is.
+	MetadataDocumentURLs *Set `yaml:"metadata_document_urls"`
 }
 
 func (s OIDCSettings) check() error {
 	switch s.Provider {
 	case "":
-		if s.PocketID.URL != "" || !s.PocketID.APIKey.IsZero() {
+		if s.PocketID.URL != "" || !s.PocketID.APIKey.IsZero() || s.PocketID.MetadataDocumentURLs != nil {
 			return errors.New("oidc.provider isn't set")
 		}
 	case "pocketid":

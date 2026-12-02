@@ -22,6 +22,10 @@ import (
 type oidcProvider interface {
 	oidcClientAdmin
 	oidcAPIAdmin
+	// MetadataDocumentURLs are the URLs, or patterns, of the metadata
+	// documents clients may identify themselves with.
+	MetadataDocumentURLs(ctx context.Context) ([]string, error)
+	SetMetadataDocumentURLs(ctx context.Context, urls []string) error
 }
 
 // oidcClientAdmin manages a provider's clients.
@@ -62,6 +66,10 @@ type oidcAPIAdmin interface {
 	// are IDs.
 	Grant(ctx context.Context, id, clientID string, g oidcGrant) error
 	Revoke(ctx context.Context, id, clientID string) error
+	// SetMetadataDocumentAccess sets whether clients registered with a
+	// metadata document may call the API, and the IDs of the permissions
+	// they're granted.
+	SetMetadataDocumentAccess(ctx context.Context, id string, enabled bool, permissions []string) error
 	// DeleteAPI succeeds if the API is already gone.
 	DeleteAPI(ctx context.Context, id string) error
 }
@@ -117,6 +125,7 @@ type oidcRecords struct {
 // oidcPlan is the OIDC client and API changes for a run, with how many
 // clients and APIs are already as they should be.
 type oidcPlan struct {
+	urls       *oidcURLsChange
 	changes    []*oidcChange
 	apiChanges []*oidcAPIChange
 	unchanged  int
@@ -135,7 +144,8 @@ func (r *Runner) planOIDC(ctx context.Context, runs []*hostRun) oidcPlan {
 	}
 	clients := p.declaredClients(runs)
 	apis := p.declared(runs, "api", func(h *hostRun) []string { return slices.Collect(maps.Keys(h.oidcAPIs)) })
-	if len(clients) == 0 && len(apis) == 0 {
+	urls := r.OIDCSettings.PocketID.MetadataDocumentURLs
+	if len(clients) == 0 && len(apis) == 0 && urls == nil {
 		return p
 	}
 	provider, err := r.OIDC(r.OIDCSettings)
@@ -143,11 +153,38 @@ func (r *Runner) planOIDC(ctx context.Context, runs []*hostRun) oidcPlan {
 		p.errs = append(p.errs, err)
 		return p
 	}
+	if urls != nil {
+		p.planURLs(ctx, provider, *urls)
+	}
 	planned, ok := p.planClients(ctx, provider, clients, byName, r.OIDCOwners)
 	if ok && len(apis) > 0 {
 		p.planAPIs(ctx, provider, apis, byName, r.OIDCAPIOwners, planned)
 	}
 	return p
+}
+
+// oidcURLsChange is a planned change to the URLs of the metadata documents
+// clients may identify themselves with.
+type oidcURLsChange struct {
+	provider oidcProvider
+	want     []string
+	line     string
+}
+
+func (p *oidcPlan) planURLs(ctx context.Context, provider oidcProvider, want []string) {
+	have, err := provider.MetadataDocumentURLs(ctx)
+	switch {
+	case err != nil:
+		p.errs = append(p.errs, fmt.Errorf("metadata_document_urls: %w", err))
+	case slices.Equal(have, want):
+		p.unchanged++
+	default:
+		p.urls = &oidcURLsChange{
+			provider: provider,
+			want:     want,
+			line:     "~ metadata_document_urls: " + urlList(have) + " → " + urlList(want),
+		}
+	}
 }
 
 // declared maps each ID that a running host declares to that host, noting
@@ -703,6 +740,9 @@ func (c *oidcChange) uploadLogos(ctx context.Context) error {
 
 func (p *oidcPlan) lines() []string {
 	var lines []string
+	if p.urls != nil {
+		lines = append(lines, p.urls.line)
+	}
 	for _, c := range p.changes {
 		lines = append(lines, c.lines...)
 	}
@@ -719,6 +759,12 @@ func (p *oidcPlan) step() crossHostStep {
 		apply: func(ctx context.Context, out *renderer) bool {
 			out.section("Applying OIDC changes")
 			ok := true
+			if u := p.urls; u != nil {
+				ok = out.applyItem(
+					"metadata_document_urls",
+					func() error { return u.provider.SetMetadataDocumentURLs(ctx, u.want) },
+				) == nil
+			}
 			for _, c := range p.changes {
 				err := out.applyItem("client "+c.want.id, func() error { return c.apply(ctx) })
 				ok = ok && err == nil

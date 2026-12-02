@@ -1705,6 +1705,53 @@ func TestHostConfig_oidcAPIGrantsMergeAcrossRoles(t *testing.T) {
 	)
 }
 
+func TestHostConfig_oidcAPIMetadataDocumentClients(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+		want *Set
+	}{
+		{
+			"left out",
+			"",
+			nil,
+		},
+		{
+			"empty",
+			"    metadata_document_clients: []\n",
+			&Set{},
+		},
+		{
+			"with permissions",
+			"    metadata_document_clients: [read]\n",
+			&Set{"read"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(
+			tt.name,
+			func(t *testing.T) {
+				files := map[string]string{
+					"hosts.d/hosts.yml": "alpha:\n  roles: {pb: }\n",
+					"roles/pb/role.yml": "oidc_apis:\n  https://pb.example.net:\n" +
+						"    permissions:\n      read: {}\n" + tt.yaml,
+				}
+
+				c, err := newTestRepo(t, files).open(t).HostConfig("alpha", "debian")
+
+				require.NoError(t, err)
+				got := c.OIDCAPIs["https://pb.example.net"].MetadataDocumentClients
+				if tt.want == nil {
+					assert.Nil(t, got)
+					return
+				}
+				require.NotNil(t, got)
+				assert.ElementsMatch(t, *tt.want, *got)
+			},
+		)
+	}
+}
+
 func TestHostConfig_oidcAPIErrors(t *testing.T) {
 	tests := []struct {
 		name string
@@ -1725,6 +1772,11 @@ func TestHostConfig_oidcAPIErrors(t *testing.T) {
 			"identifier declared twice",
 			"oidc_apis:\n  https://pb.example.net: {}\n  https://pb.example.net/: {}\n",
 			"oidc_apis.https://pb.example.net/: https://pb.example.net is already declared",
+		},
+		{
+			"metadata document clients granted an undeclared permission",
+			"oidc_apis:\n  https://pb.example.net:\n    metadata_document_clients: [read]\n",
+			`oidc_apis.https://pb.example.net.metadata_document_clients: no permission "read"`,
 		},
 	}
 	for _, tt := range tests {

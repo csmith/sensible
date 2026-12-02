@@ -15,7 +15,17 @@ oidc:
   pocketid:
     url: https://id.example.com
     api_key: !age ...   # From `sensible secret encrypt`
+    metadata_document_urls: [https://chatgpt.com/oauth/client.json]
 ```
+
+Some clients, such as MCP clients, aren't registered with the provider in
+advance, and instead identify themselves by the URL of a client ID metadata
+document. `metadata_document_urls` lists the documents the provider accepts,
+which may be wildcard patterns, and an empty list turns them off. It's
+checked on every run, whichever hosts are in it, and needs Pocket ID 2.13 or
+later. With `UI_CONFIG_DISABLED` set, Pocket ID takes it from
+`CIMD_URL_ALLOWLIST` instead and sensible can't change it. Without
+`metadata_document_urls`, the provider's setting is left as it is.
 
 ## Clients
 
@@ -99,6 +109,11 @@ granted, which are the token's scopes, and other access to the API is removed.
 A client can be one that another role or host declares, or one that's only in
 the provider. APIs need Pocket ID 2.14 or later.
 
+`metadata_document_clients` gives every client registered with a [metadata
+document](#oidc), current and future, the permissions listed, and an empty
+list grants access with none. Without it, the provider's setting for them is
+left as it is.
+
 ```yaml
 # roles/pocketbase/role.yml
 oidc_apis:
@@ -112,6 +127,7 @@ oidc_apis:
       backup: []
     users:
       notes: [records.read, records.write]
+    metadata_document_clients: [records.read]
 ```
 
 ## Ownership

@@ -45,9 +45,11 @@ type fakePocketID struct {
 	logos map[string]map[string]string
 	apis  map[string]*fakeAPI
 	// grants are the clients' grants on each API, by API and client ID.
-	grants   map[string]map[string]fakeGrant
-	requests []string
-	nextID   int
+	grants map[string]map[string]fakeGrant
+	// appConfig is the application configuration, by key.
+	appConfig map[string]string
+	requests  []string
+	nextID    int
 }
 
 func newFakePocketID(t *testing.T) (*fakePocketID, *httptest.Server) {
@@ -62,6 +64,11 @@ func newFakePocketID(t *testing.T) (*fakePocketID, *httptest.Server) {
 		logos:   map[string]map[string]string{},
 		apis:    map[string]*fakeAPI{},
 		grants:  map[string]map[string]fakeGrant{},
+		appConfig: map[string]string{
+			"appName":          "Pocket ID",
+			"smtpPassword":     "hunter2",
+			"cimdUrlAllowlist": "[]",
+		},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/user-groups", f.listGroups)
@@ -74,6 +81,8 @@ func newFakePocketID(t *testing.T) (*fakePocketID, *httptest.Server) {
 	mux.HandleFunc("POST /api/oidc/clients/{id}/secrets", f.client(f.addSecret))
 	mux.HandleFunc("DELETE /api/oidc/clients/{id}/secrets/{secret}", f.client(f.deleteSecret))
 	mux.HandleFunc("POST /api/oidc/clients/{id}/logo", f.client(f.setLogo))
+	mux.HandleFunc("GET /api/application-configuration/all", f.listAppConfig)
+	mux.HandleFunc("PUT /api/application-configuration", f.replaceAppConfig)
 	f.routeAPIs(mux)
 	srv := httptest.NewServer(
 		http.HandlerFunc(
@@ -197,6 +206,21 @@ func (f *fakePocketID) setLogo(w http.ResponseWriter, r *http.Request, id string
 	f.logos[id][theme] = header.Filename + ": " + string(data)
 	f.clients[id][flag] = true
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (f *fakePocketID) listAppConfig(w http.ResponseWriter, _ *http.Request) {
+	vars := make([]map[string]any, 0, len(f.appConfig))
+	for _, key := range slices.Sorted(maps.Keys(f.appConfig)) {
+		vars = append(vars, map[string]any{"key": key, "value": f.appConfig[key], "type": "string", "isPublic": false})
+	}
+	writeJSON(w, http.StatusOK, vars)
+}
+
+func (f *fakePocketID) replaceAppConfig(w http.ResponseWriter, r *http.Request) {
+	var body map[string]string
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	f.appConfig = body
+	w.WriteHeader(http.StatusOK)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -1073,4 +1097,95 @@ func TestPrune_oidcClientNoHostDeclaresIsOfferedOnce(t *testing.T) {
 	assert.NotContains(t, f.pocketID.clients, "app")
 	assert.Empty(t, f.records["acidburn"])
 	assert.Empty(t, f.records["smarts"])
+}
+
+func TestExecute_oidcMetadataDocumentURLs(t *testing.T) {
+	tests := []struct {
+		name     string
+		existing string
+		urls     *config.Set
+		want     string
+		after    string
+	}{
+		{
+			"turned on",
+			"[]",
+			&config.Set{"https://chatgpt.com/oauth/*", "https://claude.ai/client.json"},
+			"> Resolving OIDC changes\n" +
+				"  ~ metadata_document_urls: none → https://chatgpt.com/oauth/*, https://claude.ai/client.json\n",
+			`["https://chatgpt.com/oauth/*","https://claude.ai/client.json"]`,
+		},
+		{
+			"turned off",
+			`["https://chatgpt.com/oauth/client.json"]`,
+			&config.Set{},
+			"> Resolving OIDC changes\n  ~ metadata_document_urls: https://chatgpt.com/oauth/client.json → none\n",
+			"[]",
+		},
+		{
+			"already as declared",
+			`["https://chatgpt.com/oauth/client.json"]`,
+			&config.Set{"https://chatgpt.com/oauth/client.json"},
+			"> Resolving OIDC changes\n  ✓ 1 unchanged\n",
+			`["https://chatgpt.com/oauth/client.json"]`,
+		},
+		{
+			"left out",
+			`["https://chatgpt.com/oauth/client.json"]`,
+			nil,
+			"No changes\n",
+			`["https://chatgpt.com/oauth/client.json"]`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(
+			tt.name,
+			func(t *testing.T) {
+				f := newOIDCFixture(t)
+				f.pocketID.appConfig["cimdUrlAllowlist"] = tt.existing
+				f.runner.OIDCSettings.PocketID.MetadataDocumentURLs = tt.urls
+
+				err := f.runner.Execute(
+					t.Context(),
+					[]target{
+						f.target("acidburn", &fakeAgent{}),
+					},
+					true,
+				)
+
+				require.NoError(t, err)
+				assert.Contains(t, f.out.String(), tt.want)
+				assert.Equal(
+					t,
+					map[string]string{
+						"appName":          "Pocket ID",
+						"smtpPassword":     "hunter2",
+						"cimdUrlAllowlist": tt.after,
+					},
+					f.pocketID.appConfig,
+					"the rest of the configuration is kept",
+				)
+				if tt.urls == nil {
+					assert.Empty(t, f.pocketID.requests)
+				}
+			},
+		)
+	}
+}
+
+func TestExecute_oidcMetadataDocumentURLsNeedPocketID213(t *testing.T) {
+	f := newOIDCFixture(t)
+	delete(f.pocketID.appConfig, "cimdUrlAllowlist")
+	f.runner.OIDCSettings.PocketID.MetadataDocumentURLs = &config.Set{"https://chatgpt.com/oauth/client.json"}
+
+	err := f.runner.Execute(
+		t.Context(),
+		[]target{
+			f.target("acidburn", &fakeAgent{}),
+		},
+		true,
+	)
+
+	require.ErrorIs(t, err, errFailed)
+	assert.Contains(t, f.out.String(), "metadata_document_urls: metadata documents need Pocket ID 2.13 or later")
 }

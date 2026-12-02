@@ -200,26 +200,32 @@ func (p *pocketID) Delete(ctx context.Context, id string) error {
 
 // pocketIDAPI is an API as Pocket ID gives it.
 type pocketIDAPI struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Resource    string `json:"resource"`
-	Permissions []struct {
-		ID          string `json:"id"`
-		Key         string `json:"key"`
-		Name        string `json:"name"`
-		Description string `json:"description"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Resource         string `json:"resource"`
+	AllowCIMDClients bool   `json:"allowCimdClients"`
+	Permissions      []struct {
+		ID                    string `json:"id"`
+		Key                   string `json:"key"`
+		Name                  string `json:"name"`
+		Description           string `json:"description"`
+		AllowedForCIMDClients bool   `json:"allowedForCimdClients"`
 	} `json:"permissions"`
 }
 
 func (a pocketIDAPI) api() *oidcAPI {
-	api := &oidcAPI{id: a.ID, name: a.Name}
+	api := &oidcAPI{id: a.ID, name: a.Name, metadataClients: a.AllowCIMDClients}
 	for _, perm := range a.Permissions {
 		api.permissions = append(
 			api.permissions,
 			oidcPermission{id: perm.ID, key: perm.Key, name: perm.Name, description: perm.Description},
 		)
+		if perm.AllowedForCIMDClients {
+			api.metadataPermissions = append(api.metadataPermissions, perm.Key)
+		}
 	}
 	slices.SortFunc(api.permissions, func(a, b oidcPermission) int { return strings.Compare(a.key, b.key) })
+	slices.Sort(api.metadataPermissions)
 	return api
 }
 
@@ -279,9 +285,9 @@ func (p *pocketID) SetPermissions(
 	return ids, nil
 }
 
-// Grants leaves out clients that can only call the API through Pocket ID's
-// access for clients registered with a metadata document, which sensible
-// doesn't manage.
+// Grants leaves out clients that can only call the API through its access
+// for clients registered with a metadata document, which is set with
+// SetMetadataDocumentAccess.
 func (p *pocketID) Grants(ctx context.Context, id string) (map[string]oidcGrant, error) {
 	type access struct {
 		Client struct {
@@ -326,12 +332,68 @@ func (p *pocketID) Revoke(ctx context.Context, id, clientID string) error {
 	return p.do(ctx, http.MethodDelete, apiPath(id)+"/clients/"+url.PathEscape(clientID), nil, nil)
 }
 
+func (p *pocketID) SetMetadataDocumentAccess(ctx context.Context, id string, enabled bool, permissions []string) error {
+	body := map[string]any{"enabled": enabled, "permissionIds": nonNil(permissions)}
+	return p.do(ctx, http.MethodPut, apiPath(id)+"/cimd-access", body, nil)
+}
+
+func (p *pocketID) MetadataDocumentURLs(ctx context.Context) ([]string, error) {
+	cfg, err := p.appConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	raw, ok := cfg[cimdAllowlistKey]
+	if !ok {
+		return nil, errors.New("metadata documents need Pocket ID 2.13 or later")
+	}
+	var urls []string
+	if raw != "" {
+		if err := json.Unmarshal([]byte(raw), &urls); err != nil {
+			return nil, fmt.Errorf("%s: %w", cimdAllowlistKey, err)
+		}
+	}
+	return urls, nil
+}
+
+// SetMetadataDocumentURLs sends the whole application configuration back with
+// the URLs changed, as Pocket ID replaces all of it.
+func (p *pocketID) SetMetadataDocumentURLs(ctx context.Context, urls []string) error {
+	cfg, err := p.appConfig(ctx)
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(nonNil(urls))
+	if err != nil {
+		return err
+	}
+	cfg[cimdAllowlistKey] = string(b)
+	return p.do(ctx, http.MethodPut, "/api/application-configuration", cfg, nil)
+}
+
 func (p *pocketID) DeleteAPI(ctx context.Context, id string) error {
 	err := p.do(ctx, http.MethodDelete, apiPath(id), nil, nil)
 	if errors.Is(err, errPocketIDNotFound) {
 		return nil
 	}
 	return err
+}
+
+const cimdAllowlistKey = "cimdUrlAllowlist"
+
+// appConfig is Pocket ID's application configuration, by key.
+func (p *pocketID) appConfig(ctx context.Context) (map[string]string, error) {
+	var res []struct {
+		Key   string `json:"key"`
+		Value string `json:"value"`
+	}
+	if err := p.do(ctx, http.MethodGet, "/api/application-configuration/all", nil, &res); err != nil {
+		return nil, err
+	}
+	cfg := make(map[string]string, len(res))
+	for _, v := range res {
+		cfg[v.Key] = v.Value
+	}
+	return cfg, nil
 }
 
 var errPocketIDNotFound = errors.New("not found")
