@@ -8,8 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +21,7 @@ import (
 	"filippo.io/age"
 	"filippo.io/age/armor"
 	"github.com/goccy/go-yaml/ast"
+	"github.com/goccy/go-yaml/parser"
 )
 
 const (
@@ -352,6 +357,219 @@ func (r *Repo) encryptSecret(plaintext string) (Secret, error) {
 		return Secret{}, err
 	}
 	return Secret{armored: buf.String(), keys: r.keys}, nil
+}
+
+// Rekey re-encrypts every secret in the configuration directory to
+// sensible.yml's recipients, decrypting them with identity, or with
+// CommandIdentity if it's nil. That's the !age values in YAML files, outside
+// roles' files directories, and .age files. Only the secrets' text changes.
+// If any secret can't be re-encrypted, no file is changed. It returns the
+// files it rewrote, relative to dir.
+func Rekey(dir string, identity IdentitySource) ([]string, error) {
+	r, err := OpenSettings(dir)
+	if err != nil {
+		return nil, err
+	}
+	if len(r.recipients) == 0 {
+		return nil, errNoRecipients
+	}
+	if identity == nil {
+		identity = r.CommandIdentity()
+	}
+	r.keys.source = identity
+	if err := r.LoadIdentity(); err != nil {
+		return nil, err
+	}
+
+	type rewrite struct {
+		rel     string
+		content []byte
+	}
+	var rewrites []rewrite
+	var errs []error
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path != dir && strings.HasPrefix(d.Name(), ".") {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		var content []byte
+		var fileErrs []error
+		switch {
+		case strings.HasSuffix(rel, ageSuffix):
+			content, fileErrs = r.rekeyArmored(path)
+		case (strings.HasSuffix(rel, ".yml") || strings.HasSuffix(rel, ".yaml")) &&
+			!slices.Contains(strings.Split(filepath.Dir(rel), string(filepath.Separator)), sourcesDir):
+			content, fileErrs = r.rekeyYAML(path)
+		default:
+			return nil
+		}
+		errs = append(errs, fileErrs...)
+		if content != nil {
+			rewrites = append(rewrites, rewrite{rel, content})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(errs) > 0 {
+		return nil, fmt.Errorf("no secrets were changed:\n%w", errors.Join(errs...))
+	}
+
+	var written []string
+	for _, f := range rewrites {
+		if err := os.WriteFile(filepath.Join(dir, f.rel), f.content, 0o600); err != nil {
+			return written, err
+		}
+		written = append(written, f.rel)
+	}
+	return written, nil
+}
+
+func (r *Repo) rekeyArmored(path string) ([]byte, []error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, []error{err}
+	}
+	secret, err := parseArmored(string(b))
+	if err != nil {
+		return nil, []error{fmt.Errorf("%s: %w", path, err)}
+	}
+	rekeyed, err := r.rekeySecret(secret)
+	if err != nil {
+		return nil, []error{fmt.Errorf("%s: %w", path, err)}
+	}
+	return []byte(rekeyed), nil
+}
+
+// rekeyYAML re-encrypts a YAML file's !age values, returning its new content,
+// or nil if it has none. Each value's armored lines are replaced where they
+// are, keeping their indentation, so the rest of the file is unchanged. That
+// needs each value to be a block scalar, as `sensible secret encrypt` prints.
+func (r *Repo) rekeyYAML(path string) ([]byte, []error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, []error{err}
+	}
+	if !bytes.Contains(b, []byte(ageTag)) {
+		return nil, nil
+	}
+	parsed, err := parser.ParseBytes(b, 0)
+	if err != nil {
+		return nil, []error{fmt.Errorf("%s: %w", path, err)}
+	}
+	var tags []*ast.TagNode
+	for _, doc := range parsed.Docs {
+		tags = append(tags, findTags(doc.Body, ageTag)...)
+	}
+	if len(tags) == 0 {
+		return nil, nil
+	}
+
+	var errs []error
+	rekeyed := map[string]string{}
+	for _, tag := range tags {
+		literal, ok := tag.Value.(*ast.LiteralNode)
+		if !ok {
+			errs = append(
+				errs,
+				fmt.Errorf("%s: %w", path, nodeError(tag, "only an !age value written as a | block can be rekeyed")),
+			)
+			continue
+		}
+		secret, err := parseArmored(literal.Value.Value)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", path, nodeError(tag, err.Error())))
+			continue
+		}
+		key := normalizeArmor(secret.armored)
+		if _, ok := rekeyed[key]; ok {
+			continue
+		}
+		if rekeyed[key], err = r.rekeySecret(secret); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", path, nodeError(tag, err.Error())))
+		}
+	}
+	if len(errs) > 0 {
+		return nil, errs
+	}
+
+	var out strings.Builder
+	found := map[string]bool{}
+	lines := strings.SplitAfter(string(b), "\n")
+	for i := 0; i < len(lines); i++ {
+		end := armorEnd(lines, i)
+		if end < 0 {
+			out.WriteString(lines[i])
+			continue
+		}
+		block := lines[i : end+1]
+		i = end
+		key := normalizeArmor(strings.Join(block, ""))
+		replacement, ok := rekeyed[key]
+		if !ok {
+			out.WriteString(strings.Join(block, ""))
+			continue
+		}
+		found[key] = true
+		if !strings.HasSuffix(block[len(block)-1], "\n") {
+			replacement = strings.TrimSuffix(replacement, "\n")
+		}
+		indent := block[0][:strings.Index(block[0], armor.Header)]
+		for line := range strings.Lines(replacement) {
+			out.WriteString(indent + line)
+		}
+	}
+	if len(found) != len(rekeyed) {
+		return nil, []error{fmt.Errorf("%s: couldn't find every !age value's text to replace", path)}
+	}
+	return []byte(out.String()), nil
+}
+
+// rekeySecret decrypts the secret and encrypts its value again to the
+// recipients, returning the armored result.
+func (r *Repo) rekeySecret(s Secret) (string, error) {
+	s.keys = r.keys
+	plain, err := s.Reveal()
+	if err != nil {
+		return "", err
+	}
+	rekeyed, err := r.encryptSecret(plain)
+	return rekeyed.armored, err
+}
+
+// armorEnd returns the index of the line ending the armored block that
+// starts at lines[start], or -1 if no block starts there.
+func armorEnd(lines []string, start int) int {
+	if strings.TrimSpace(lines[start]) != armor.Header {
+		return -1
+	}
+	for i := start + 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) == armor.Footer {
+			return i
+		}
+	}
+	return -1
+}
+
+func normalizeArmor(s string) string {
+	var out strings.Builder
+	for line := range strings.Lines(strings.TrimSpace(s)) {
+		out.WriteString(strings.TrimSpace(line) + "\n")
+	}
+	return out.String()
 }
 
 func (s Secret) yaml() string {

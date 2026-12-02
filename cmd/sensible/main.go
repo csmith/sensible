@@ -31,6 +31,7 @@ Commands:
   secret encrypt [--raw]
   secret show <file>          List a file's !age paths, or decrypt a .age file
   secret show <file> <path>   Decrypt the !age value at path
+  secret rekey                Re-encrypt every secret to secrets.recipients
   agent
 
 Flags:
@@ -154,6 +155,8 @@ func command(ctx context.Context, name string, args []string) error {
 		)
 	case name == "secret" && len(args) == 1 && args[0] == "encrypt":
 		return run.EncryptSecret(*configDir, *raw, os.Stdin, os.Stdout)
+	case name == "secret" && len(args) == 1 && args[0] == "rekey":
+		return run.RekeySecrets(*configDir, os.Stdout)
 	case name == "secret" && len(args) == 2 && args[0] == "show":
 		return run.ShowSecret(*configDir, args[1], "", os.Stdout)
 	case name == "secret" && len(args) == 3 && args[0] == "show":

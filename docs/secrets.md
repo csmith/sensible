@@ -93,6 +93,19 @@ $ sensible secret show sensible.yml dns.mydnshost.auth_key
 $ sensible secret show roles/app/app.env.age
 ```
 
+## Changing key
+
+`sensible secret rekey` decrypts every secret in the configuration with the
+identity from `identity_command`, and encrypts it again to the current
+`recipients`. That's the `!age` values in configuration and state files, and
+`.age` files. Only the encrypted text changes: comments and formatting are
+kept. If any secret can't be decrypted, it says which and changes nothing.
+
+To move to a new key, put its public key in `recipients` in place of the old
+one, run `sensible secret rekey` while `identity_command` still gives the old
+identity, then point `identity_command` at the new one. This is how to move
+to a post-quantum key, which `age-keygen` makes by default from age 1.4.
+
 ## Generated values
 
 A stack's compose file and `compose.env`, a migration's `on`, an OIDC

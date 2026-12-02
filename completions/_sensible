@@ -40,7 +40,7 @@ _sensible() {
     'prune:remove what hosts have left over, such as old volumes'
     'facts:print facts gathered from hosts'
     'render:print what apply would make hosts have'
-    'secret:encrypt or show secrets'
+    'secret:encrypt, show or rekey secrets'
   )
 
   case $state in
@@ -82,7 +82,7 @@ _sensible() {
         secret)
           _arguments -C \
             '--raw[print an armored age file and keep piped input exactly]' \
-            '1:action:((encrypt\:"encrypt a secret from stdin" show\:"list or decrypt secrets in a file"))' \
+            '1:action:((encrypt\:"encrypt a secret from stdin" show\:"list or decrypt secrets in a file" rekey\:"re-encrypt every secret to the recipients"))' \
             '2: :->file' \
             '3: :->secret' \
             '*: :' && ret=0

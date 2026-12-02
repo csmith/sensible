@@ -349,6 +349,18 @@ func EncryptSecret(configDir string, raw bool, in io.Reader, out io.Writer) erro
 	return err
 }
 
+// RekeySecrets re-encrypts every secret in the configuration to sensible.yml's
+// recipients, and prints the files it rewrote.
+func RekeySecrets(configDir string, out io.Writer) error {
+	files, err := config.Rekey(configDir, nil)
+	for _, f := range files {
+		if _, err := fmt.Fprintln(out, f); err != nil {
+			return err
+		}
+	}
+	return err
+}
+
 // readSecret asks for the value without echoing it when in is a terminal,
 // and otherwise reads all of in, dropping one trailing newline if trim is
 // set.

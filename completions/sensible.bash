@@ -123,7 +123,7 @@ _sensible() {
             ;;
         secret)
             if ((${#args[@]} == 0)); then
-                [[ $cur != -* ]] && COMPREPLY=($(compgen -W 'encrypt show' -- "$cur"))
+                [[ $cur != -* ]] && COMPREPLY=($(compgen -W 'encrypt show rekey' -- "$cur"))
             elif [[ ${args[0]} == encrypt ]]; then
                 [[ $cur == -* ]] && COMPREPLY=($(compgen -W '--raw' -- "$cur"))
             elif [[ ${args[0]} == show && ${#args[@]} == 1 ]]; then
