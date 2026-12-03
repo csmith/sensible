@@ -567,7 +567,7 @@ func TestExecute_oidcAPIPlanErrors(t *testing.T) {
 				f.declaredAPIs["acidburn"] = map[string]config.OIDCAPIConfig{testIdentifier: testAPI}
 				f.runner.OIDCAPIOwners[testIdentifier] = "penderghast"
 			},
-			"api " + testIdentifier + ": sensible manages it for penderghast; apply penderghast and acidburn together",
+			"api " + testIdentifier + ": penderghast has it now, so apply acidburn and penderghast together to move it",
 		},
 	}
 	for _, tt := range tests {

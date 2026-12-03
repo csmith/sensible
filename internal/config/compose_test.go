@@ -1648,20 +1648,36 @@ func TestSaveOIDCClient_recordsClientsForTheHost(t *testing.T) {
 	r := tr.open(t)
 	clients := func() map[string]SavedOIDCClient { return tr.open(t).Inventory().Hosts["alpha"].OIDCClients }
 	logo := SavedOIDCClient{Logo: "abc"}
+	urls := SavedOIDCClient{
+		SecretID: "secret-3",
+		URLs: &SavedOIDCURLs{
+			Callback: []string{"https://a.example.com/cb", "https://b.example.com/cb"},
+		},
+	}
+	none := SavedOIDCClient{
+		SecretID: "secret-4",
+		URLs:     &SavedOIDCURLs{},
+	}
 
 	require.NoError(t, r.SaveOIDCClient("alpha", "app", SavedOIDCClient{SecretID: "secret-1"}))
 	require.NoError(t, r.SaveOIDCClient("alpha", "public", logo))
 	require.NoError(t, r.SaveOIDCClient("alpha", "app", SavedOIDCClient{SecretID: "secret-2"}))
+	require.NoError(t, r.SaveOIDCClient("alpha", "urls", urls))
+	require.NoError(t, r.SaveOIDCClient("alpha", "none", none))
 	assert.Equal(
 		t,
 		map[string]SavedOIDCClient{
 			"app":    {SecretID: "secret-2"},
 			"public": logo,
+			"urls":   urls,
+			"none":   none,
 		},
 		clients(),
 	)
 
 	require.NoError(t, r.DropOIDCClient("alpha", "app"))
+	require.NoError(t, r.DropOIDCClient("alpha", "urls"))
+	require.NoError(t, r.DropOIDCClient("alpha", "none"))
 	assert.Equal(t, map[string]SavedOIDCClient{"public": logo}, clients())
 }
 

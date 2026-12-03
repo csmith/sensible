@@ -274,7 +274,14 @@ func newOIDCFixture(t *testing.T) *oidcFixture {
 	f.runner.OIDC = func(config.OIDCSettings) (oidcProvider, error) {
 		return &pocketID{url: srv.URL, key: "key", client: srv.Client()}, nil
 	}
-	f.runner.OIDCOwners = map[string][]string{}
+	f.runner.OIDCOwners = map[string]map[string]config.SavedOIDCClient{}
+	f.runner.SaveOIDCClient = func(host, id string, saved config.SavedOIDCClient) error {
+		if f.records[host] == nil {
+			f.records[host] = map[string]config.SavedOIDCClient{}
+		}
+		f.records[host][id] = saved
+		return nil
+	}
 	f.runner.OIDCAPIOwners = map[string]string{}
 	f.runner.Compile = func(tg target, _ host.Facts) (compiled, error) {
 		if f.records[tg.name] == nil {
@@ -322,8 +329,8 @@ func (f *oidcFixture) manage(id, secretID string) {
 	if f.records["acidburn"] == nil {
 		f.records["acidburn"] = map[string]config.SavedOIDCClient{}
 	}
-	f.records["acidburn"][id] = config.SavedOIDCClient{SecretID: secretID}
-	f.runner.OIDCOwners[id] = []string{"acidburn"}
+	f.records["acidburn"][id] = config.SavedOIDCClient{SecretID: secretID, URLs: testURLs()}
+	f.runner.OIDCOwners[id] = map[string]config.SavedOIDCClient{"acidburn": f.records["acidburn"][id]}
 }
 
 // existing puts a client in Pocket ID with one secret, which is the test
@@ -362,6 +369,11 @@ var testClient = config.OIDCClientConfig{
 	SecretValue:  testSecret,
 }
 
+// testURLs are the test client's URLs as they're recorded.
+func testURLs() *config.SavedOIDCURLs {
+	return &config.SavedOIDCURLs{Callback: testClient.CallbackURLs}
+}
+
 func TestExecute_oidcClientIsCreatedWithOnlySensiblesSecret(t *testing.T) {
 	f := newOIDCFixture(t)
 	f.declared["acidburn"] = map[string]config.OIDCClientConfig{"app": testClient}
@@ -394,7 +406,7 @@ func TestExecute_oidcClientIsCreatedWithOnlySensiblesSecret(t *testing.T) {
 	assert.Equal(
 		t,
 		map[string]config.SavedOIDCClient{
-			"app": {SecretID: "s1"},
+			"app": {SecretID: "s1", URLs: testURLs()},
 		},
 		f.records["acidburn"],
 	)
@@ -483,7 +495,7 @@ func TestExecute_oidcSecretIsReplacedWhenItDoesntMatch(t *testing.T) {
 	assert.Equal(
 		t,
 		map[string]config.SavedOIDCClient{
-			"app": {SecretID: "s1"},
+			"app": {SecretID: "s1", URLs: testURLs()},
 		},
 		f.records["acidburn"],
 	)
@@ -531,7 +543,7 @@ func TestExecute_oidcClientMadeByHandIsTakenOver(t *testing.T) {
 	assert.Equal(
 		t,
 		map[string]config.SavedOIDCClient{
-			"app": {SecretID: ""},
+			"app": {SecretID: "", URLs: testURLs()},
 		},
 		f.records["acidburn"],
 	)
@@ -562,7 +574,7 @@ func TestExecute_oidcClientMovesBetweenHostsInTheSameRun(t *testing.T) {
 	assert.Equal(
 		t,
 		map[string]config.SavedOIDCClient{
-			"app": {SecretID: "s1"},
+			"app": {SecretID: "s1", URLs: testURLs()},
 		},
 		f.records["smarts"],
 	)
@@ -602,15 +614,6 @@ func TestExecute_oidcPlanErrors(t *testing.T) {
 				f.declared["smarts"] = map[string]config.OIDCClientConfig{"app": c}
 			},
 			"client app: acidburn and smarts set different secret",
-		},
-		{
-			"managed for a host outside the run",
-			func(f *oidcFixture) {
-				f.declared["acidburn"] = map[string]config.OIDCClientConfig{"app": testClient}
-				f.runner.OIDCOwners["app"] = []string{"penderghast"}
-			},
-			"client app: sensible manages it for penderghast; apply acidburn and penderghast together, " +
-				"as every host that declares it must be",
 		},
 	}
 	for _, tt := range tests {
@@ -670,7 +673,7 @@ func TestPrune_offersOIDCClientsNoLongerDeclared(t *testing.T) {
 	assert.Equal(
 		t,
 		map[string]config.SavedOIDCClient{
-			"kept": {SecretID: "ours"},
+			"kept": {SecretID: "ours", URLs: testURLs()},
 		},
 		f.records["acidburn"],
 	)
@@ -711,7 +714,7 @@ func TestExecute_oidcClientIsCreatedWithALaunchURLAndLogos(t *testing.T) {
 	assert.Equal(
 		t,
 		map[string]config.SavedOIDCClient{
-			"app": {SecretID: "s1", Logo: testHash("<svg/>"), DarkLogo: testHash("PNG")},
+			"app": {SecretID: "s1", Logo: testHash("<svg/>"), DarkLogo: testHash("PNG"), URLs: testURLs()},
 		},
 		f.records["acidburn"],
 	)
@@ -800,9 +803,9 @@ func TestExecute_oidcLogoIsOnlyUploadedWhenItsNotTheOneSensibleUploaded(t *testi
 				f.declared["acidburn"] = map[string]config.OIDCClientConfig{"app": c}
 				f.existing("app", map[string]any{"hasLogo": tt.has, "hasDarkLogo": true}, "ours")
 				f.records["acidburn"] = map[string]config.SavedOIDCClient{
-					"app": {SecretID: "ours", Logo: tt.recorded, DarkLogo: "dark"},
+					"app": {SecretID: "ours", Logo: tt.recorded, DarkLogo: "dark", URLs: testURLs()},
 				}
-				f.runner.OIDCOwners["app"] = []string{"acidburn"}
+				f.runner.OIDCOwners["app"] = map[string]config.SavedOIDCClient{"acidburn": f.records["acidburn"]["app"]}
 
 				err := f.runner.Execute(
 					t.Context(),
@@ -823,7 +826,7 @@ func TestExecute_oidcLogoIsOnlyUploadedWhenItsNotTheOneSensibleUploaded(t *testi
 				assert.Equal(
 					t,
 					map[string]config.SavedOIDCClient{
-						"app": {SecretID: "ours", Logo: testHash(tt.data), DarkLogo: "dark"},
+						"app": {SecretID: "ours", Logo: testHash(tt.data), DarkLogo: "dark", URLs: testURLs()},
 					},
 					f.records["acidburn"],
 				)
@@ -879,7 +882,10 @@ func (f *oidcFixture) shareApp(hosts ...string) {
 		}
 		f.records[h]["app"] = config.SavedOIDCClient{SecretID: "ours"}
 	}
-	f.runner.OIDCOwners["app"] = hosts
+	f.runner.OIDCOwners["app"] = map[string]config.SavedOIDCClient{}
+	for _, h := range hosts {
+		f.runner.OIDCOwners["app"][h] = f.records[h]["app"]
+	}
 }
 
 // withCallback is the test client with another callback URL.
@@ -914,14 +920,24 @@ func TestExecute_oidcClientDeclaredByTwoHostsHasBothCallbacks(t *testing.T) {
 	assert.Equal(
 		t,
 		map[string]config.SavedOIDCClient{
-			"app": {SecretID: "s1"},
+			"app": {
+				SecretID: "s1",
+				URLs: &config.SavedOIDCURLs{
+					Callback: []string{"https://a.example.com/cb"},
+				},
+			},
 		},
 		f.records["acidburn"],
 	)
 	assert.Equal(
 		t,
 		map[string]config.SavedOIDCClient{
-			"app": {SecretID: "s1"},
+			"app": {
+				SecretID: "s1",
+				URLs: &config.SavedOIDCURLs{
+					Callback: []string{"https://b.example.com/cb"},
+				},
+			},
 		},
 		f.records["smarts"],
 	)
@@ -954,14 +970,19 @@ func TestExecute_oidcClientGainsAHost(t *testing.T) {
 	assert.Equal(
 		t,
 		map[string]config.SavedOIDCClient{
-			"app": {SecretID: "s1"},
+			"app": {
+				SecretID: "s1",
+				URLs: &config.SavedOIDCURLs{
+					Callback: []string{"https://b.example.com/cb"},
+				},
+			},
 		},
 		f.records["smarts"],
 	)
 	assert.Equal(
 		t,
 		map[string]config.SavedOIDCClient{
-			"app": {SecretID: "s1"},
+			"app": {SecretID: "s1", URLs: testURLs()},
 		},
 		f.records["acidburn"],
 	)
@@ -1016,10 +1037,117 @@ func TestExecute_oidcClientLosesItsCallbackURLs(t *testing.T) {
 	assert.Equal(t, []any{}, f.pocketID.clients["app"]["callbackURLs"])
 }
 
-func TestExecute_oidcClientSharedWithAHostOutsideTheRunIsntPlanned(t *testing.T) {
+// shareRecorded records that sensible manages app, with our secret, for
+// each host, with the callback URL given for it.
+func (f *oidcFixture) shareRecorded(urls map[string]string) {
+	f.runner.OIDCOwners["app"] = map[string]config.SavedOIDCClient{}
+	for h, url := range urls {
+		saved := config.SavedOIDCClient{
+			SecretID: "ours",
+			URLs: &config.SavedOIDCURLs{
+				Callback: []string{url},
+			},
+		}
+		f.records[h] = map[string]config.SavedOIDCClient{"app": saved}
+		f.runner.OIDCOwners["app"][h] = saved
+	}
+}
+
+func TestExecute_oidcClientSharedWithAHostOutsideTheRunKeepsItsURLs(t *testing.T) {
 	f := newOIDCFixture(t)
-	f.declared["acidburn"] = map[string]config.OIDCClientConfig{"app": testClient}
-	f.existing("app", nil, "ours")
+	c := withCallback("https://a.example.com/new")
+	c.Name = "Renamed"
+	f.declared["acidburn"] = map[string]config.OIDCClientConfig{"app": c}
+	f.existing(
+		"app",
+		map[string]any{
+			"callbackURLs": []any{"https://a.example.com/old", "https://b.example.com/cb"},
+		},
+		"ours",
+	)
+	f.shareRecorded(map[string]string{"acidburn": "https://a.example.com/old", "smarts": "https://b.example.com/cb"})
+
+	err := f.runner.Execute(
+		t.Context(),
+		[]target{
+			f.target("acidburn", &fakeAgent{}),
+		},
+		true,
+	)
+
+	require.NoError(t, err)
+	assert.Contains(
+		t,
+		f.out.String(),
+		"  ~ client app  callback_urls: https://a.example.com/old, https://b.example.com/cb → "+
+			"https://a.example.com/new, https://b.example.com/cb\n",
+	)
+	assert.Equal(
+		t,
+		[]any{"https://a.example.com/new", "https://b.example.com/cb"},
+		f.pocketID.clients["app"]["callbackURLs"],
+	)
+	assert.Equal(t, "Renamed", f.pocketID.clients["app"]["name"])
+	assert.Equal(
+		t,
+		map[string]config.SavedOIDCClient{
+			"app": {
+				SecretID: "ours",
+				URLs: &config.SavedOIDCURLs{
+					Callback: []string{"https://a.example.com/new"},
+				},
+			},
+		},
+		f.records["acidburn"],
+	)
+	assert.Equal(
+		t,
+		map[string]config.SavedOIDCClient{
+			"app": {
+				SecretID: "ours",
+				URLs: &config.SavedOIDCURLs{
+					Callback: []string{"https://b.example.com/cb"},
+				},
+			},
+		},
+		f.records["smarts"],
+	)
+}
+
+func TestExecute_oidcClientSharedWithAHostOutsideTheRunNeedsNoChange(t *testing.T) {
+	f := newOIDCFixture(t)
+	f.declared["acidburn"] = map[string]config.OIDCClientConfig{"app": withCallback("https://a.example.com/cb")}
+	f.existing(
+		"app",
+		map[string]any{
+			"callbackURLs": []any{"https://a.example.com/cb", "https://b.example.com/cb"},
+		},
+		"ours",
+	)
+	f.shareRecorded(map[string]string{"acidburn": "https://a.example.com/cb", "smarts": "https://b.example.com/cb"})
+
+	err := f.runner.Execute(
+		t.Context(),
+		[]target{
+			f.target("acidburn", &fakeAgent{}),
+		},
+		true,
+	)
+
+	require.NoError(t, err)
+	assert.Contains(t, f.out.String(), "> Resolving OIDC changes\n  ✓ 1 unchanged\n")
+}
+
+func TestExecute_oidcClientSharedBeforeURLsWereRecordedKeepsTheOthers(t *testing.T) {
+	f := newOIDCFixture(t)
+	f.declared["acidburn"] = map[string]config.OIDCClientConfig{"app": withCallback("https://a.example.com/cb")}
+	f.existing(
+		"app",
+		map[string]any{
+			"callbackURLs": []any{"https://a.example.com/cb", "https://b.example.com/cb"},
+		},
+		"ours",
+	)
 	f.shareApp("acidburn", "smarts")
 
 	err := f.runner.Execute(
@@ -1030,14 +1158,84 @@ func TestExecute_oidcClientSharedWithAHostOutsideTheRunIsntPlanned(t *testing.T)
 		true,
 	)
 
-	require.ErrorIs(t, err, errFailed)
-	assert.Contains(
+	require.NoError(t, err)
+	assert.Contains(t, f.out.String(), "  ~ client app  record callback URLs\n")
+	assert.Equal(
 		t,
-		f.out.String(),
-		"client app: sensible manages it for smarts; apply acidburn and smarts together, "+
-			"as every host that declares it must be",
+		[]any{"https://a.example.com/cb", "https://b.example.com/cb"},
+		f.pocketID.clients["app"]["callbackURLs"],
 	)
-	assert.Contains(t, f.records["smarts"], "app")
+	assert.Equal(
+		t,
+		map[string]config.SavedOIDCClient{
+			"app": {
+				SecretID: "ours",
+				URLs: &config.SavedOIDCURLs{
+					Callback: []string{"https://a.example.com/cb"},
+				},
+			},
+		},
+		f.records["acidburn"],
+	)
+	assert.Equal(
+		t,
+		map[string]config.SavedOIDCClient{
+			"app": {SecretID: "ours"},
+		},
+		f.records["smarts"],
+	)
+}
+
+func TestExecute_oidcClientDroppedWhileSharedWithAHostOutsideTheRun(t *testing.T) {
+	tests := []struct {
+		name     string
+		recorded bool
+	}{
+		{"URLs recorded", true},
+		{"URLs not recorded", false},
+	}
+	for _, tt := range tests {
+		t.Run(
+			tt.name,
+			func(t *testing.T) {
+				f := newOIDCFixture(t)
+				f.existing(
+					"app",
+					map[string]any{
+						"callbackURLs": []any{"https://a.example.com/cb", "https://b.example.com/cb"},
+					},
+					"ours",
+				)
+				f.shareRecorded(
+					map[string]string{"acidburn": "https://a.example.com/cb", "smarts": "https://b.example.com/cb"},
+				)
+				if !tt.recorded {
+					f.runner.OIDCOwners["app"]["smarts"] = config.SavedOIDCClient{SecretID: "ours"}
+				}
+
+				err := f.runner.Execute(
+					t.Context(),
+					[]target{
+						f.target("acidburn", &fakeAgent{}),
+					},
+					true,
+				)
+
+				require.NoError(t, err)
+				assert.Contains(
+					t,
+					f.out.String(),
+					"> Resolving OIDC changes\n"+
+						"  ~ client app  callback_urls: https://a.example.com/cb, https://b.example.com/cb → "+
+						"https://b.example.com/cb\n"+
+						"  ~ client app  hosts: acidburn, smarts → smarts\n",
+				)
+				assert.Equal(t, []any{"https://b.example.com/cb"}, f.pocketID.clients["app"]["callbackURLs"])
+				assert.Empty(t, f.records["acidburn"])
+				assert.Contains(t, f.records["smarts"], "app")
+			},
+		)
+	}
 }
 
 func TestPrune_oidcClientIsKeptWhileAnotherHostMayDeclareIt(t *testing.T) {

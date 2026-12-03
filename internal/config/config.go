@@ -78,12 +78,20 @@ type HostEntry struct {
 }
 
 // SavedOIDCClient is what sensible registered with an OIDC client it
-// manages: the ID of its secret, if any, and the SHA-256 hashes of the logos
-// it uploaded, in hex.
+// manages: the ID of its secret, if any, the SHA-256 hashes of the logos it
+// uploaded, in hex, and the callback URLs the host declared when it was last
+// applied, which are nil if they weren't recorded.
 type SavedOIDCClient struct {
-	SecretID string `yaml:"secret_id"`
-	Logo     string `yaml:"logo"`
-	DarkLogo string `yaml:"dark_logo"`
+	SecretID string         `yaml:"secret_id"`
+	Logo     string         `yaml:"logo"`
+	DarkLogo string         `yaml:"dark_logo"`
+	URLs     *SavedOIDCURLs `yaml:"urls"`
+}
+
+// SavedOIDCURLs are a host's callback and logout callback URLs for a client.
+type SavedOIDCURLs struct {
+	Callback []string `yaml:"callback"`
+	Logout   []string `yaml:"logout"`
 }
 
 // UnmarshalYAML also takes a bare secret ID, which is how a client without
@@ -98,15 +106,36 @@ func (s *SavedOIDCClient) UnmarshalYAML(ctx context.Context, node ast.Node) erro
 }
 
 func (s SavedOIDCClient) yaml() string {
-	if s.Logo == "" && s.DarkLogo == "" {
+	if s.Logo == "" && s.DarkLogo == "" && s.URLs == nil {
 		return strconv.Quote(s.SecretID)
 	}
-	return fmt.Sprintf(
-		"{secret_id: %s, logo: %s, dark_logo: %s}",
+	out := fmt.Sprintf(
+		"{secret_id: %s, logo: %s, dark_logo: %s",
 		strconv.Quote(s.SecretID),
 		strconv.Quote(s.Logo),
 		strconv.Quote(s.DarkLogo),
 	)
+	if s.URLs != nil {
+		var lists []string
+		for _, l := range []struct {
+			key  string
+			urls []string
+		}{
+			{"callback", s.URLs.Callback},
+			{"logout", s.URLs.Logout},
+		} {
+			if len(l.urls) == 0 {
+				continue
+			}
+			quoted := make([]string, len(l.urls))
+			for i, u := range l.urls {
+				quoted[i] = strconv.Quote(u)
+			}
+			lists = append(lists, l.key+": ["+strings.Join(quoted, ", ")+"]")
+		}
+		out += ", urls: {" + strings.Join(lists, ", ") + "}"
+	}
+	return out + "}"
 }
 
 // HostKeys drops duplicate keys, as a key is often in both a hand-written

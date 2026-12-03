@@ -92,8 +92,9 @@ Several hosts can declare the same client, such as a service with an instance
 on each. The client gets every host's `callback_urls` and
 `logout_callback_urls`, and its other settings must be the same on each host,
 so its secret has to be `!age`, as `!generated` values differ between hosts.
-The hosts that declare a client, and those sensible managed it for, must be
-applied together, or the client isn't changed.
+The hosts can be applied one at a time: those outside the run keep the
+callback URLs they had when they were last applied, and a host that no longer
+declares the client has its URLs removed.
 
 ## APIs
 
@@ -134,7 +135,7 @@ oidc_apis:
 
 A client or API that's already in the provider is taken over, and the host's
 state file records that sensible manages it. Once nothing declares one, prune
-offers to delete it. To move one to another host, apply both hosts together.
+offers to delete it. To move an API to another host, apply both hosts together.
 
 Like DNS, OIDC changes are shown with the plan and applied after the hosts,
 only if every host in the run could be planned.

@@ -133,9 +133,9 @@ type oidcPlan struct {
 }
 
 // planOIDC works out the changes the clients and APIs the running hosts
-// declare need. A client is only planned if every host sensible manages it
-// for is in the run, and an API only moves from another host if that host is
-// in the run and no longer declares it.
+// declare need. Hosts outside the run that share a client keep the callback
+// URLs they had when they were last applied, and an API only moves from
+// another host if that host is in the run and no longer declares it.
 func (r *Runner) planOIDC(ctx context.Context, runs []*hostRun) oidcPlan {
 	var p oidcPlan
 	byName := map[string]*hostRun{}
@@ -143,9 +143,10 @@ func (r *Runner) planOIDC(ctx context.Context, runs []*hostRun) oidcPlan {
 		byName[h.name] = h
 	}
 	clients := p.declaredClients(runs)
+	dropped := droppedClients(runs, clients, r.OIDCOwners)
 	apis := p.declared(runs, "api", func(h *hostRun) []string { return slices.Collect(maps.Keys(h.oidcAPIs)) })
 	urls := r.OIDCSettings.PocketID.MetadataDocumentURLs
-	if len(clients) == 0 && len(apis) == 0 && urls == nil {
+	if len(clients) == 0 && len(dropped) == 0 && len(apis) == 0 && urls == nil {
 		return p
 	}
 	provider, err := r.OIDC(r.OIDCSettings)
@@ -156,7 +157,10 @@ func (r *Runner) planOIDC(ctx context.Context, runs []*hostRun) oidcPlan {
 	if urls != nil {
 		p.planURLs(ctx, provider, *urls)
 	}
-	planned, ok := p.planClients(ctx, provider, clients, byName, r.OIDCOwners)
+	planned, ok := p.planClients(ctx, provider, clients, byName, r.OIDCOwners, r.SaveOIDCClient)
+	if ok {
+		p.planDropped(ctx, provider, dropped, byName, r.OIDCOwners)
+	}
 	if ok && len(apis) > 0 {
 		p.planAPIs(ctx, provider, apis, byName, r.OIDCAPIOwners, planned)
 	}
@@ -315,7 +319,8 @@ func (p *oidcPlan) planClients(
 	provider oidcProvider,
 	declared map[string]*declaredClient,
 	byName map[string]*hostRun,
-	owners map[string][]string,
+	owners map[string]map[string]config.SavedOIDCClient,
+	saveOutside func(host, id string, saved config.SavedOIDCClient) error,
 ) (map[string]bool, bool) {
 	planned := map[string]bool{}
 	if len(declared) == 0 {
@@ -329,12 +334,8 @@ func (p *oidcPlan) planClients(
 
 	for _, id := range slices.Sorted(maps.Keys(declared)) {
 		d := declared[id]
-		from, err := previousHosts(owners[id], d.hosts, byName)
-		if err != nil {
-			p.errs = append(p.errs, fmt.Errorf("client %s: %w", id, err))
-			continue
-		}
-		c, err := planClient(ctx, provider, groups, id, d, from)
+		from, outside := previousHosts(owners[id], d.hosts, byName)
+		c, err := planClient(ctx, provider, groups, id, d, from, outside)
 		switch {
 		case err != nil:
 			p.errs = append(p.errs, fmt.Errorf("client %s: %w", id, err))
@@ -342,6 +343,7 @@ func (p *oidcPlan) planClients(
 		case c == nil:
 			p.unchanged++
 		default:
+			c.saveOutside = saveOutside
 			p.changes = append(p.changes, c)
 			if c.addSecret {
 				for _, h := range d.hosts {
@@ -354,36 +356,78 @@ func (p *oidcPlan) planClients(
 	return planned, true
 }
 
-// previousHosts are the hosts in the run that sensible managed a client for
-// until now, given its owners, that don't declare it. They and hosts, which
-// do, must be all its owners, as applying some of them would drop the
-// others' callback URLs.
-func previousHosts(owners []string, hosts []*hostRun, byName map[string]*hostRun) ([]*hostRun, error) {
-	var from []*hostRun
-	var missing []string
-	for _, owner := range owners {
+// previousHosts splits a client's owners, those sensible managed it for
+// until now, that don't declare it: from are in the run, and outside, with
+// what's recorded for each, aren't.
+func previousHosts(
+	owners map[string]config.SavedOIDCClient,
+	hosts []*hostRun,
+	byName map[string]*hostRun,
+) (from []*hostRun, outside map[string]config.SavedOIDCClient) {
+	for _, owner := range slices.Sorted(maps.Keys(owners)) {
 		switch {
 		case slices.ContainsFunc(hosts, func(h *hostRun) bool { return h.name == owner }):
 		case byName[owner] != nil:
 			from = append(from, byName[owner])
 		default:
-			missing = append(missing, owner)
+			if outside == nil {
+				outside = map[string]config.SavedOIDCClient{}
+			}
+			outside[owner] = owners[owner]
 		}
 	}
-	if len(missing) == 0 {
-		return from, nil
-	}
-	all := slices.Clone(missing)
-	for _, h := range hosts {
-		all = append(all, h.name)
-	}
-	slices.Sort(all)
-	return nil, fmt.Errorf(
-		"sensible manages it for %s; apply %s together, as every host that declares it must be",
-		joinAnd(missing),
-		joinAnd(all),
-	)
+	return from, outside
 }
+
+// sharedURLs are the callback URLs, picked by urls, of the hosts in the run
+// that declare the client and of those outside it that share it, in order
+// of their names. A host outside the run keeps the URLs recorded for it, or,
+// if none were, the client's existing URLs that weren't recorded for a host
+// in the run are kept for it.
+func sharedURLs(
+	id string,
+	declaring, running []*hostRun,
+	outside map[string]config.SavedOIDCClient,
+	existing []string,
+	urls func(*config.SavedOIDCURLs) []string,
+) []string {
+	byName := map[string][]string{}
+	for _, h := range declaring {
+		cfg := h.oidcClients[id]
+		byName[h.name] = urls(&config.SavedOIDCURLs{Callback: cfg.CallbackURLs, Logout: cfg.LogoutCallbackURLs})
+	}
+	unrecorded := false
+	for name, saved := range outside {
+		if saved.URLs == nil {
+			unrecorded = true
+			continue
+		}
+		byName[name] = urls(saved.URLs)
+	}
+	var out config.Set
+	for _, name := range slices.Sorted(maps.Keys(byName)) {
+		out = union(out, byName[name])
+	}
+	if !unrecorded {
+		return out
+	}
+	var theirs []string
+	for _, h := range running {
+		if saved := h.oidc.clients[id]; saved.URLs != nil {
+			theirs = append(theirs, urls(saved.URLs)...)
+		}
+	}
+	for _, u := range existing {
+		if !slices.Contains(theirs, u) {
+			out = union(out, config.Set{u})
+		}
+	}
+	return out
+}
+
+func callbackURLs(u *config.SavedOIDCURLs) []string { return u.Callback }
+
+func logoutURLs(u *config.SavedOIDCURLs) []string { return u.Logout }
 
 // joinAnd lists names as "a, b and c".
 func joinAnd(names []string) string {
@@ -393,17 +437,20 @@ func joinAnd(names []string) string {
 	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
-// hostNames lists the hosts' names, or "none".
-func hostNames(hosts []*hostRun) string {
-	if len(hosts) == 0 {
+func names(hosts []*hostRun) []string {
+	out := make([]string, len(hosts))
+	for i, h := range hosts {
+		out[i] = h.name
+	}
+	return out
+}
+
+// nameList lists the names in order, or "none".
+func nameList(names []string) string {
+	if len(names) == 0 {
 		return "none"
 	}
-	names := make([]string, len(hosts))
-	for i, h := range hosts {
-		names[i] = h.name
-	}
-	slices.Sort(names)
-	return strings.Join(names, ", ")
+	return strings.Join(slices.Sorted(slices.Values(names)), ", ")
 }
 
 // previousHost is the host in the run that sensible managed something h
@@ -415,18 +462,24 @@ func previousHost(owner string, h *hostRun, byName map[string]*hostRun) (*hostRu
 	if from := byName[owner]; from != nil {
 		return from, nil
 	}
-	return nil, fmt.Errorf("sensible manages it for %s; apply %s and %s together to move it", owner, owner, h.name)
+	both := []string{owner, h.name}
+	slices.Sort(both)
+	return nil, fmt.Errorf("%s has it now, so apply %s together to move it", owner, joinAnd(both))
 }
 
 // oidcChange is a planned change to one client.
 type oidcChange struct {
 	provider oidcProvider
 	// hosts are those that declare the client, and from those sensible
-	// managed it for until now that no longer do.
-	hosts  []*hostRun
-	from   []*hostRun
-	want   oidcClient
-	secret string
+	// managed it for until now that no longer do. outside are those outside
+	// the run that it's managed for, with what's recorded for each, and
+	// saveOutside records it for one of them.
+	hosts       []*hostRun
+	from        []*hostRun
+	outside     map[string]config.SavedOIDCClient
+	saveOutside func(host, id string, saved config.SavedOIDCClient) error
+	want        oidcClient
+	secret      string
 	// secretID is the secret sensible registered that's kept.
 	secretID string
 	// logos are those to upload, and saved what's recorded for the client
@@ -451,6 +504,7 @@ func planClient(
 	id string,
 	d *declaredClient,
 	from []*hostRun,
+	outside map[string]config.SavedOIDCClient,
 ) (*oidcChange, error) {
 	cfg := d.cfg
 	want := oidcClient{
@@ -474,26 +528,31 @@ func planClient(
 	}
 	slices.Sort(want.groups)
 
-	c := &oidcChange{provider: provider, hosts: d.hosts, from: from, want: want, secret: cfg.SecretValue}
-	// It's managed if it's recorded for the hosts that declare it and no
-	// others.
-	managed := len(from) == 0
-	var recorded config.SavedOIDCClient
-	var recordedFor []*hostRun
-	for _, h := range append(slices.Clone(d.hosts), from...) {
-		r, ok := h.oidc.clients[id]
-		if !ok {
-			managed = false
-			continue
-		}
-		if len(recordedFor) == 0 {
-			recorded = r
-		}
-		recordedFor = append(recordedFor, h)
+	c := &oidcChange{
+		provider: provider,
+		hosts:    d.hosts,
+		from:     from,
+		outside:  outside,
+		want:     want,
+		secret:   cfg.SecretValue,
 	}
+	r := recordsFor(id, d.hosts, from, outside)
+	recorded, recordedFor, urlsUnrecorded := r.recorded, r.hosts, r.urlsUnrecorded
+	// It's managed if it's recorded for the hosts that declare it and no
+	// others in the run.
+	managed := len(from) == 0 && r.all
 	existing, err := provider.Client(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if len(outside) > 0 {
+		running := append(slices.Clone(d.hosts), from...)
+		var have oidcClient
+		if existing != nil {
+			have = *existing
+		}
+		c.want.callbackURLs = sharedURLs(id, d.hosts, running, outside, have.callbackURLs, callbackURLs)
+		c.want.logoutCallbackURLs = sharedURLs(id, d.hosts, running, outside, have.logoutCallbackURLs, logoutURLs)
 	}
 	c.planLogos(cfg, recorded, existing)
 	if existing == nil {
@@ -543,13 +602,134 @@ func planClient(
 	}
 	if !managed {
 		c.record = true
-		c.lines = append(c.lines, label+"hosts: "+hostNames(recordedFor)+" → "+hostNames(d.hosts))
+		declaring := slices.Concat(names(d.hosts), slices.Collect(maps.Keys(outside)))
+		c.lines = append(c.lines, label+"hosts: "+nameList(recordedFor)+" → "+nameList(declaring))
+	}
+	if urlsUnrecorded && len(c.lines) == 0 {
+		c.lines = append(c.lines, label+"record callback URLs")
 	}
 	if len(c.lines) == 0 {
 		return nil, nil
 	}
-	c.record = c.record || c.addSecret || len(c.logos) > 0
+	c.record = c.record || c.addSecret || len(c.logos) > 0 || urlsUnrecorded
 	return c, nil
+}
+
+// clientRecords are what's recorded for a client: the first host's record,
+// the hosts it's recorded for, whether it's recorded for every host in the
+// run, and whether any of their records lacks the URLs they declare.
+type clientRecords struct {
+	recorded       config.SavedOIDCClient
+	hosts          []string
+	all            bool
+	urlsUnrecorded bool
+}
+
+func recordsFor(id string, declaring, from []*hostRun, outside map[string]config.SavedOIDCClient) clientRecords {
+	r := clientRecords{all: true}
+	for _, h := range slices.Concat(declaring, from) {
+		saved, ok := h.oidc.clients[id]
+		if !ok {
+			r.all, r.urlsUnrecorded = false, true
+			continue
+		}
+		if len(r.hosts) == 0 {
+			r.recorded = saved
+		}
+		r.hosts = append(r.hosts, h.name)
+		r.urlsUnrecorded = r.urlsUnrecorded ||
+			!slices.Contains(declaring, h) ||
+			!sameURLs(saved.URLs, h.oidcClients[id])
+	}
+	for _, name := range slices.Sorted(maps.Keys(outside)) {
+		if len(r.hosts) == 0 {
+			r.recorded = outside[name]
+		}
+		r.hosts = append(r.hosts, name)
+	}
+	return r
+}
+
+// sameURLs is whether the URLs recorded for a host are those it declares.
+func sameURLs(recorded *config.SavedOIDCURLs, cfg config.OIDCClientConfig) bool {
+	return recorded != nil &&
+		slices.Equal(recorded.Callback, []string(cfg.CallbackURLs)) &&
+		slices.Equal(recorded.Logout, []string(cfg.LogoutCallbackURLs))
+}
+
+// droppedClients are the clients that hosts in the run no longer declare,
+// and that no host in the run does, but that are still managed for a host
+// outside it, which may still declare them. Each maps to the hosts in the
+// run it's managed for.
+func droppedClients(
+	runs []*hostRun,
+	declared map[string]*declaredClient,
+	owners map[string]map[string]config.SavedOIDCClient,
+) map[string][]*hostRun {
+	byName := map[string]*hostRun{}
+	for _, h := range runs {
+		byName[h.name] = h
+	}
+	dropped := map[string][]*hostRun{}
+	for _, h := range runs {
+		if h.agent == nil || h.err != nil {
+			continue
+		}
+		for id := range h.oidc.clients {
+			if _, ok := declared[id]; ok {
+				continue
+			}
+			if _, ok := h.oidcClients[id]; ok {
+				continue
+			}
+			if !slices.ContainsFunc(
+				slices.Collect(maps.Keys(owners[id])),
+				func(o string) bool { return byName[o] == nil },
+			) {
+				continue
+			}
+			dropped[id] = append(dropped[id], h)
+		}
+	}
+	return dropped
+}
+
+// planDropped removes the callback URLs of the hosts in the run from the
+// clients they no longer declare, leaving the clients to the hosts outside
+// the run that they're managed for.
+func (p *oidcPlan) planDropped(
+	ctx context.Context,
+	provider oidcProvider,
+	dropped map[string][]*hostRun,
+	byName map[string]*hostRun,
+	owners map[string]map[string]config.SavedOIDCClient,
+) {
+	for _, id := range slices.Sorted(maps.Keys(dropped)) {
+		from, outside := previousHosts(owners[id], nil, byName)
+		existing, err := provider.Client(ctx, id)
+		if err != nil {
+			p.errs = append(p.errs, fmt.Errorf("client %s: %w", id, err))
+			continue
+		}
+		c := &oidcChange{
+			provider: provider,
+			from:     from,
+			want:     oidcClient{id: id},
+		}
+		label := "~ client " + id + "  "
+		if existing != nil {
+			c.want = *existing
+			c.want.callbackURLs = sharedURLs(id, nil, from, outside, existing.callbackURLs, callbackURLs)
+			c.want.logoutCallbackURLs = sharedURLs(id, nil, from, outside, existing.logoutCallbackURLs, logoutURLs)
+			c.planSettings(existing, label)
+		}
+		c.lines = append(
+			c.lines,
+			label+"hosts: "+nameList(slices.Collect(maps.Keys(owners[id])))+" → "+
+				nameList(slices.Collect(maps.Keys(outside))),
+		)
+		p.changes = append(p.changes, c)
+	}
 }
 
 // planSettings notes the settings, besides groups, in which existing isn't
@@ -716,7 +896,17 @@ func (c *oidcChange) updateRecords() error {
 	}
 	c.saved.SecretID = c.secretID
 	for _, h := range c.hosts {
-		if err := h.oidc.save(c.want.id, c.saved); err != nil {
+		saved := c.saved
+		cfg := h.oidcClients[c.want.id]
+		saved.URLs = &config.SavedOIDCURLs{Callback: cfg.CallbackURLs, Logout: cfg.LogoutCallbackURLs}
+		if err := h.oidc.save(c.want.id, saved); err != nil {
+			return err
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.outside)) {
+		saved := c.saved
+		saved.URLs = c.outside[name].URLs
+		if err := c.saveOutside(name, c.want.id, saved); err != nil {
 			return err
 		}
 	}
@@ -787,7 +977,7 @@ func (p *oidcPlan) step() crossHostStep {
 func (h *hostRun) findUnusedOIDCClients(
 	ctx context.Context,
 	open func() (oidcProvider, error),
-	owners map[string][]string,
+	owners map[string]map[string]config.SavedOIDCClient,
 	byName map[string]*hostRun,
 ) {
 	for _, id := range slices.Sorted(maps.Keys(h.oidc.clients)) {
@@ -823,12 +1013,17 @@ func (h *hostRun) findUnusedOIDCClients(
 // unusedClientHosts are the hosts sensible manages the client for, which
 // are h and its other owners, if none of them declares it and h is the first
 // of them.
-func unusedClientHosts(id string, h *hostRun, owners []string, byName map[string]*hostRun) ([]*hostRun, bool) {
+func unusedClientHosts(
+	id string,
+	h *hostRun,
+	owners map[string]config.SavedOIDCClient,
+	byName map[string]*hostRun,
+) ([]*hostRun, bool) {
 	if _, ok := h.oidcClients[id]; ok {
 		return nil, false
 	}
 	hosts := []*hostRun{h}
-	for _, owner := range owners {
+	for _, owner := range slices.Sorted(maps.Keys(owners)) {
 		if owner == h.name {
 			continue
 		}
@@ -857,12 +1052,15 @@ func (r *Runner) openOIDCOnce() func() (oidcProvider, error) {
 }
 
 // oidcOwners maps each OIDC client sensible manages to the hosts it's
-// for, by name.
-func oidcOwners(inv config.Inventory) map[string][]string {
-	owners := map[string][]string{}
-	for _, name := range slices.Sorted(maps.Keys(inv.Hosts)) {
-		for id := range inv.Hosts[name].OIDCClients {
-			owners[id] = append(owners[id], name)
+// for, by name, with what's recorded for each.
+func oidcOwners(inv config.Inventory) map[string]map[string]config.SavedOIDCClient {
+	owners := map[string]map[string]config.SavedOIDCClient{}
+	for name, h := range inv.Hosts {
+		for id, saved := range h.OIDCClients {
+			if owners[id] == nil {
+				owners[id] = map[string]config.SavedOIDCClient{}
+			}
+			owners[id][name] = saved
 		}
 	}
 	return owners

@@ -6,6 +6,7 @@
 - Add `sensible secret rekey`, to re-encrypt every secret to new recipients
 - Pocket ID can be told which client metadata documents to accept, and APIs
   can grant access to every client registered with one
+- Hosts that share an OIDC client can be applied one at a time
 
 ## v1.0.0 - 2026-11-29
 

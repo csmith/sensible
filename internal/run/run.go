@@ -73,10 +73,11 @@ func Run(ctx context.Context, opts Options) error {
 		DNSState:     repo.DNSState(),
 		SaveDNSState: repo.SaveDNSState,
 
-		OIDC:          newOIDCProvider,
-		OIDCSettings:  repo.OIDC(),
-		OIDCOwners:    oidcOwners(repo.Inventory()),
-		OIDCAPIOwners: oidcAPIOwners(repo.Inventory()),
+		OIDC:           newOIDCProvider,
+		OIDCSettings:   repo.OIDC(),
+		OIDCOwners:     oidcOwners(repo.Inventory()),
+		OIDCAPIOwners:  oidcAPIOwners(repo.Inventory()),
+		SaveOIDCClient: repo.SaveOIDCClient,
 
 		UpdatePackages: opts.UpdatePackages,
 	}
@@ -411,9 +412,12 @@ type Runner struct {
 	OIDC         func(settings config.OIDCSettings) (oidcProvider, error)
 	OIDCSettings config.OIDCSettings
 	// OIDCOwners maps each OIDC client sensible manages to the hosts it's
-	// for, and OIDCAPIOwners each API to its host, for all hosts.
-	OIDCOwners    map[string][]string
-	OIDCAPIOwners map[string]string
+	// for, with what's recorded for each, and OIDCAPIOwners each API to its
+	// host, for all hosts. SaveOIDCClient records a client for a host
+	// outside the run.
+	OIDCOwners     map[string]map[string]config.SavedOIDCClient
+	OIDCAPIOwners  map[string]string
+	SaveOIDCClient func(host, id string, saved config.SavedOIDCClient) error
 	// UpdatePackages puts a PackageUpdate before each host's resources.
 	UpdatePackages bool
 }
@@ -477,7 +481,8 @@ func (r *Runner) Execute(ctx context.Context, targets []target, yes bool) error 
 
 	var oidc oidcPlan
 	if r.OIDCSettings.PocketID.MetadataDocumentURLs != nil ||
-		slices.ContainsFunc(runs, func(h *hostRun) bool { return len(h.oidcClients) > 0 || len(h.oidcAPIs) > 0 }) {
+		slices.ContainsFunc(runs, func(h *hostRun) bool { return len(h.oidcClients) > 0 || len(h.oidcAPIs) > 0 }) ||
+		len(droppedClients(runs, nil, r.OIDCOwners)) > 0 {
 		t := out.beginSection("Resolving OIDC changes")
 		oidc = r.planOIDC(ctx, runs)
 		out.finish(t, out.crossHostLines(oidc.lines(), nil, oidc.errs, oidc.unchanged)...)
