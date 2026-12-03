@@ -52,6 +52,7 @@ func Resources(h Host) (host.ResourceList, error) {
 		hostname,
 		timezone,
 		locale,
+		keyboard,
 		ntp,
 		vim,
 		users,

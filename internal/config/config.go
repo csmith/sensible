@@ -219,6 +219,7 @@ type Config struct {
 	Hostname    *HostnameConfig             `yaml:"hostname"`
 	Timezone    *TimezoneConfig             `yaml:"timezone"`
 	Locale      *LocaleConfig               `yaml:"locale"`
+	Keyboard    *KeyboardConfig             `yaml:"keyboard"`
 	NTP         *NTPConfig                  `yaml:"ntp"`
 	Jobs        map[string]JobConfig        `yaml:"jobs"`
 	Backups     map[string]BackupConfig     `yaml:"backups"`
@@ -399,6 +400,15 @@ type LocaleConfig struct {
 	Lang string `yaml:"lang"`
 	// Generate are further locales to generate.
 	Generate Set `yaml:"generate"`
+}
+
+// KeyboardConfig is the system keyboard layout, for the console and X, in
+// XKB names. Only Layout is required.
+type KeyboardConfig struct {
+	Layout  string `yaml:"layout"`
+	Model   string `yaml:"model"`
+	Variant string `yaml:"variant"`
+	Options string `yaml:"options"`
 }
 
 type NTPConfig struct {

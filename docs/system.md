@@ -1,6 +1,6 @@
 # System
 
-## Hostname, time and locale
+## Hostname, time, locale and keyboard
 
 `hostname` sets the host's name, which defaults to its name in `hosts.d`. On
 Debian and Ubuntu it's also mapped in `/etc/hosts`, as they don't resolve the
@@ -9,6 +9,13 @@ host's own name otherwise.
 `timezone` sets the system time zone from a tz database name. `locale` sets
 `LANG`, and generates it along with any locales under `generate`. Locales no
 longer listed stay until `locale-gen` next runs.
+
+`keyboard` sets the keyboard layout for the console and X, in the XKB names
+`localectl set-x11-keymap` takes. Only `layout` is needed. The console uses
+the keymap systemd pairs with the layout, as `localectl` picks it, e.g. `uk`
+for `gb`. A host whose X layout already matches is left alone, whatever its
+console keymap. The layout applies from the next boot or login. Removing
+`keyboard` leaves the layout as it is. It's only supported on Arch.
 
 `ntp` enables systemd-timesyncd. `servers` replace the distribution's default
 servers, and leaving it empty keeps them. Removing `servers`, or `ntp`
@@ -24,6 +31,11 @@ timezone:
 locale:
   lang: en_GB.UTF-8
   generate: [en_US.UTF-8]
+
+keyboard:
+  layout: gb
+  model: pc105
+  options: terminate:ctrl_alt_bksp
 
 ntp:
   servers: [time.cloudflare.com]

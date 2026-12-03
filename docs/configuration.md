@@ -78,8 +78,9 @@ Each module is documented on its own page:
   and `xfconf`
 - [Software](software.md): `packages`, `apt_repos`, `pacman_repos`, `aur`,
   `docker` and `tailscale`
-- [System](system.md): `hostname`, `timezone`, `locale`, `ntp`, `quiet_login`,
-  `vim`, `services`, `user_services`, `jobs`, `firewall` and `remove`
+- [System](system.md): `hostname`, `timezone`, `locale`, `keyboard`, `ntp`,
+  `quiet_login`, `vim`, `services`, `user_services`, `jobs`, `firewall` and
+  `remove`
 - [Files](files.md): `files`, `snippets`, `directories`, `checkouts` and
   `leftovers`
 - [Compose stacks](stacks.md): the role's `docker-compose.yml`, `compose` and

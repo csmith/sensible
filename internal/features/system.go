@@ -164,6 +164,75 @@ func parseLocale(l string) (charset, normalised string, ok bool) {
 	return charset, normalised, true
 }
 
+var (
+	xkbName    = regexp.MustCompile(`^[A-Za-z0-9_.:()+-]*$`)
+	xkbOptions = regexp.MustCompile(`^[A-Za-z0-9_.:()+,-]*$`)
+)
+
+// keyboardCheck succeeds if the X11 settings in vconsole.conf and
+// 00-keyboard.conf, the files it's given, are those that follow them, read
+// as systemd-localed reads them. An empty setting is one that's unset.
+const keyboardCheck = `vc=$1 xorg=$2; shift 2
+want=$(printf '%s\n' "$@")
+got=$(unset XKBLAYOUT XKBMODEL XKBVARIANT XKBOPTIONS && . "$vc" &&
+	printf '%s\n' "$XKBLAYOUT" "$XKBMODEL" "$XKBVARIANT" "$XKBOPTIONS") &&
+[ "$got" = "$want" ] &&
+got=$(awk '
+	/^[ \t]*#/ { next }
+	!s && $1 == "Section" && $2 == "\"InputClass\"" && NF == 2 { s = 1; next }
+	s && $1 == "EndSection" { s = 0; next }
+	s && $1 == "Option" && NF == 3 { gsub(/"/, ""); o[$2] = $3 }
+	END { printf "%s\n%s\n%s\n%s\n", o["XkbLayout"], o["XkbModel"], o["XkbVariant"], o["XkbOptions"] }
+' "$xorg") &&
+[ "$got" = "$want" ]`
+
+// keyboard has localectl set the X11 layout, which also sets the console
+// keymap systemd pairs with it. That keymap isn't checked: a host whose X11
+// settings match is taken to have the keymap localectl gave it.
+func keyboard(h Host) ([]host.Resource, error) {
+	c := h.Config.Keyboard
+	if c == nil {
+		return nil, nil
+	}
+	if h.Facts.OSFamily != archLinux {
+		return nil, fmt.Errorf("host %s: keyboard is only supported on Arch", h.Name)
+	}
+	if c.Layout == "" {
+		return nil, fmt.Errorf("host %s: keyboard needs a layout", h.Name)
+	}
+	for _, f := range []struct{ name, value string }{
+		{"layout", c.Layout},
+		{"model", c.Model},
+		{"variant", c.Variant},
+	} {
+		if !xkbName.MatchString(f.value) {
+			return nil, fmt.Errorf("host %s: keyboard.%s: %q isn't a single XKB name", h.Name, f.name, f.value)
+		}
+	}
+	if !xkbOptions.MatchString(c.Options) {
+		return nil, fmt.Errorf("host %s: keyboard.options: %q isn't a list of XKB options", h.Name, c.Options)
+	}
+
+	settings := []string{c.Layout, c.Model, c.Variant, c.Options}
+	return []host.Resource{
+		host.Command{
+			Name: "set keyboard layout",
+			CheckArgv: append(
+				[]string{
+					"sh",
+					"-c",
+					keyboardCheck,
+					"sh",
+					"/etc/vconsole.conf",
+					"/etc/X11/xorg.conf.d/00-keyboard.conf",
+				},
+				settings...,
+			),
+			ApplyArgv: append([]string{"localectl", "set-x11-keymap"}, settings...),
+		},
+	}, nil
+}
+
 const timesyncdConfDir = "/etc/systemd/timesyncd.conf.d"
 
 // ntp removes sensible's drop-in even once ntp is unset, so the servers go

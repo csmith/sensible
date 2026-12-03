@@ -8,6 +8,7 @@
   can grant access to every client registered with one
 - Hosts that share an OIDC client can be applied one at a time
 - `files` can `reload` or `restart` systemd units when they change
+- Add `keyboard`, to set an Arch host's keyboard layout
 
 ## v1.0.0 - 2026-11-29
 

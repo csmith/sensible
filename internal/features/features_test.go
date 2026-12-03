@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -1554,6 +1555,185 @@ func TestResources_locale(t *testing.T) {
 	c, ok := find[host.Command](rs, "command:generate locales")
 	require.True(t, ok)
 	assert.Equal(t, []string{"en_GB.utf8", "de_DE.iso885915@euro"}, c.CheckArgv[4:])
+}
+
+func TestResources_keyboard(t *testing.T) {
+	h := testHost(archLinux)
+	h.Config.Keyboard = &config.KeyboardConfig{Layout: "gb", Model: "pc105", Options: "terminate:ctrl_alt_bksp"}
+	rs, err := Resources(h)
+	require.NoError(t, err)
+
+	c, ok := find[host.Command](rs, "command:set keyboard layout")
+	require.True(t, ok)
+	assert.Equal(t, []string{"localectl", "set-x11-keymap", "gb", "pc105", "", "terminate:ctrl_alt_bksp"}, c.ApplyArgv)
+
+	h.Config.Keyboard = nil
+	rs, err = Resources(h)
+	require.NoError(t, err)
+	_, ok = find[host.Command](rs, "command:set keyboard layout")
+	assert.False(t, ok)
+}
+
+func TestResources_keyboardErrors(t *testing.T) {
+	tests := []struct {
+		name     string
+		osFamily string
+		keyboard config.KeyboardConfig
+		want     string
+	}{
+		{
+			"Debian",
+			debian,
+			config.KeyboardConfig{Layout: "gb"},
+			"only supported on Arch",
+		},
+		{
+			"no layout",
+			archLinux,
+			config.KeyboardConfig{Model: "pc105"},
+			"needs a layout",
+		},
+		{
+			"two layouts",
+			archLinux,
+			config.KeyboardConfig{Layout: "gb,us"},
+			"keyboard.layout",
+		},
+		{
+			"spaced variant",
+			archLinux,
+			config.KeyboardConfig{Layout: "gb", Variant: "a b"},
+			"keyboard.variant",
+		},
+		{
+			"quoted options",
+			archLinux,
+			config.KeyboardConfig{Layout: "gb", Options: `"caps:escape"`},
+			"keyboard.options",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(
+			tt.name,
+			func(t *testing.T) {
+				h := testHost(tt.osFamily)
+				h.Config.AUR = nil
+				h.Config.Keyboard = &tt.keyboard
+				_, err := Resources(h)
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.want)
+			},
+		)
+	}
+}
+
+func TestKeyboardCheck(t *testing.T) {
+	const (
+		vconsole = "KEYMAP=uk\nXKBLAYOUT=gb\nXKBMODEL=pc105\nXKBOPTIONS=terminate:ctrl_alt_bksp\n"
+		xorg     = `# Written by systemd-localed(8), read by systemd-localed and Xorg. It's
+# probably wise not to edit this file manually. Use localectl(1) to
+# update this file.
+Section "InputClass"
+        Identifier "system-keyboard"
+        MatchIsKeyboard "on"
+        Option "XkbLayout" "gb"
+        Option "XkbModel" "pc105"
+        Option "XkbOptions" "terminate:ctrl_alt_bksp"
+EndSection
+`
+	)
+	want := config.KeyboardConfig{Layout: "gb", Model: "pc105", Options: "terminate:ctrl_alt_bksp"}
+	withVariant := want
+	withVariant.Variant = "extd"
+	tests := []struct {
+		name     string
+		vconsole string
+		xorg     string
+		keyboard config.KeyboardConfig
+		inSync   bool
+	}{
+		{
+			"set by localectl",
+			vconsole,
+			xorg,
+			want,
+			true,
+		},
+		{
+			"quoted",
+			"KEYMAP=uk\nXKBLAYOUT=\"gb\"\nXKBMODEL='pc105'\nXKBOPTIONS=\"terminate:ctrl_alt_bksp\"\n",
+			xorg,
+			want,
+			true,
+		},
+		{
+			"other layout",
+			vconsole,
+			xorg,
+			config.KeyboardConfig{Layout: "us", Model: "pc105"},
+			false,
+		},
+		{
+			"no options",
+			vconsole,
+			xorg,
+			config.KeyboardConfig{Layout: "gb", Model: "pc105"},
+			false,
+		},
+		{
+			"with a variant",
+			vconsole,
+			xorg,
+			withVariant,
+			false,
+		},
+		{
+			"console only",
+			vconsole,
+			"",
+			want,
+			false,
+		},
+		{
+			"X only",
+			"",
+			xorg,
+			want,
+			false,
+		},
+		{
+			"X differs",
+			vconsole,
+			strings.Replace(xorg, `"gb"`, `"us"`, 1),
+			want,
+			false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(
+			tt.name,
+			func(t *testing.T) {
+				h := testHost(archLinux)
+				h.Config.Keyboard = &tt.keyboard
+				rs, err := Resources(h)
+				require.NoError(t, err)
+				c, ok := find[host.Command](rs, "command:set keyboard layout")
+				require.True(t, ok)
+
+				dir := t.TempDir()
+				argv := slices.Clone(c.CheckArgv)
+				for i, content := range []string{tt.vconsole, tt.xorg} {
+					p := filepath.Join(dir, strconv.Itoa(i))
+					if content != "" {
+						require.NoError(t, os.WriteFile(p, []byte(content), 0o600))
+					}
+					argv[4+i] = p
+				}
+				err = exec.CommandContext(t.Context(), argv[0], argv[1:]...).Run()
+				assert.Equal(t, tt.inSync, err == nil, "check result: %v", err)
+			},
+		)
+	}
 }
 
 func TestResources_ntpRestartsOnChange(t *testing.T) {
