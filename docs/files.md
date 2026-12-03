@@ -38,6 +38,25 @@ files:
     symlink: /run/systemd/resolve/stub-resolv.conf
 ```
 
+Units in a file's `reload` or `restart` are reloaded or restarted when it's
+created or changed, including when a regular file becomes a symlink, but not
+when it's already as given. Each unit is acted on once, after the host's
+other changes, however many files or [certificates](certificates.md) name it,
+and a unit in both lists is only restarted. A unit that isn't running is
+started instead. One that isn't installed fails, and like any that fails, it's
+tried again on the next apply.
+
+```yaml
+# roles/resolved/role.yml
+files:
+  - path: /etc/resolv.conf
+    symlink: /run/systemd/resolve/stub-resolv.conf
+    restart: [tailscaled.service]
+  - path: /etc/systemd/resolved.conf.d/fallback-dns.conf
+    source: resolved/fallback-dns.conf
+    restart: [systemd-resolved.service]
+```
+
 Once nothing declares a file, prune offers to remove it, unless it's been
 changed since it was written.
 

@@ -706,6 +706,10 @@ type FileConfig struct {
 	Template bool `yaml:"template"`
 	// Values are given to the template as .Values, by name.
 	Values map[string]FileValue `yaml:"values"`
+	// Reload and Restart are systemd units acted on when it changes, as for
+	// CertConfig.
+	Reload  Set `yaml:"reload"`
+	Restart Set `yaml:"restart"`
 
 	// values are Values revealed.
 	values map[string]string

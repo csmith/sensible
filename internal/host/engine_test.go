@@ -829,3 +829,47 @@ func TestEngine_OwedHandlerDoesNotTriggerWatchers(t *testing.T) {
 	assert.Equal(t, []string{"config drifted", "command:restart web in-sync"}, statuses(checked))
 	assert.Equal(t, []string{"reload"}, log)
 }
+
+func TestEngine_FilesRestartTheirUnitOnceWhenTheyChange(t *testing.T) {
+	sys := newTestSys(t)
+	sys.write("/etc/resolv.conf", "nameserver 192.0.2.1\n")
+	sys.write("/etc/tailscale.conf", "same\n")
+	sys.on("systemctl restart tailscaled.service", "", 0)
+	restart := ResourceList{
+		ServiceAction{Name: "tailscaled.service", Action: "restart"},
+	}
+	list := ResourceList{
+		Symlink{
+			Path:    "/etc/resolv.conf",
+			Target:  "/run/systemd/resolve/stub-resolv.conf",
+			Replace: true,
+			Notify:  restart,
+		},
+		File{Path: "/etc/tailscale.conf", Content: "same\n", Notify: restart},
+		File{Path: "/etc/extra.conf", Content: "new\n", Notify: restart},
+	}
+
+	_, applied := run(t, sys, list)
+	assert.Equal(
+		t,
+		[]string{
+			"symlink:/etc/resolv.conf changed",
+			"file:/etc/tailscale.conf in-sync",
+			"file:/etc/extra.conf changed",
+			"restart:tailscaled.service changed",
+		},
+		statuses(applied),
+	)
+
+	_, applied = run(t, sys, list)
+	assert.Equal(
+		t,
+		[]string{
+			"symlink:/etc/resolv.conf in-sync",
+			"file:/etc/tailscale.conf in-sync",
+			"file:/etc/extra.conf in-sync",
+		},
+		statuses(applied),
+	)
+	assert.Equal(t, []string{"systemctl restart tailscaled.service"}, sys.ran)
+}

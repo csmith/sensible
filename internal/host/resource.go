@@ -225,7 +225,8 @@ type Symlink struct {
 	Path   string `json:"path"`
 	Target string `json:"target"`
 	// Replace replaces a regular file at Path, which is otherwise an error.
-	Replace bool `json:"replace,omitempty"`
+	Replace bool         `json:"replace,omitempty"`
+	Notify  ResourceList `json:"notify,omitempty"`
 }
 
 // Package manages a package with the OS's package manager.
@@ -564,7 +565,8 @@ func (r Absent) ID() string { return "absent:" + r.Path }
 
 func (r Disowned) ID() string { return "disowned:" + r.Name }
 
-func (r Symlink) ID() string { return "symlink:" + r.Path }
+func (r Symlink) ID() string             { return "symlink:" + r.Path }
+func (r Symlink) Notifies() ResourceList { return r.Notify }
 
 func (r Package) ID() string { return "package:" + r.Name }
 

@@ -338,10 +338,11 @@ func files(h Host) ([]host.Resource, error) {
 		if !declared[path.Dir(f.Path)] {
 			rs = append(rs, host.Dir{Path: path.Dir(f.Path)})
 		}
+		notify := unitActions(f.Reload, f.Restart)
 		if f.Symlink != "" {
 			rs = append(
 				rs,
-				host.Symlink{Path: f.Path, Target: f.Symlink, Replace: true},
+				host.Symlink{Path: f.Path, Target: f.Symlink, Replace: true, Notify: notify},
 				host.SymlinkRecordIn(filesRecords, f.Path, f.Symlink),
 			)
 			continue
@@ -353,6 +354,7 @@ func files(h Host) ([]host.Resource, error) {
 			Group:   f.Group,
 			Mode:    f.Mode,
 			Hidden:  f.Hidden,
+			Notify:  notify,
 		}
 		record := host.WrittenRecordIn(filesRecords, file)
 		if f.AcceptRemote {
@@ -361,6 +363,21 @@ func files(h Host) ([]host.Resource, error) {
 		rs = append(rs, file, record)
 	}
 	return rs, nil
+}
+
+// unitActions are the handlers that reload and restart units when what
+// they use changes. A unit that's restarted isn't also reloaded.
+func unitActions(reload, restart []string) host.ResourceList {
+	var rs host.ResourceList
+	for _, u := range reload {
+		if !slices.Contains(restart, u) {
+			rs = append(rs, host.ServiceAction{Name: u, Action: "reload"})
+		}
+	}
+	for _, u := range restart {
+		rs = append(rs, host.ServiceAction{Name: u, Action: "restart"})
+	}
+	return rs
 }
 
 // services puts the units roles list in the state they give.

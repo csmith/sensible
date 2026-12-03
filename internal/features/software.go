@@ -599,13 +599,7 @@ func vendorDistro(h Host, vendor string) (string, error) {
 func certs(h Host) ([]host.Resource, error) {
 	var rs []host.Resource
 	for _, c := range h.Config.IssuedCerts {
-		var notify host.ResourceList
-		for _, u := range c.Reload {
-			notify = append(notify, host.ServiceAction{Name: u, Action: "reload"})
-		}
-		for _, u := range c.Restart {
-			notify = append(notify, host.ServiceAction{Name: u, Action: "restart"})
-		}
+		notify := unitActions(c.Reload, c.Restart)
 		files := []host.File{
 			{Path: filepath.Join(c.Dir, config.CACertFile), Content: c.CACert, Mode: 0o644},
 			{Path: filepath.Join(c.Dir, config.CertFile), Content: c.Cert, Mode: 0o644},

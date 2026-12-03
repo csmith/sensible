@@ -1738,6 +1738,43 @@ func TestHostConfig_symlinkFiles(t *testing.T) {
 	assert.Equal(t, FileConfig{Path: "/etc/resolv.conf", Symlink: "/run/systemd/resolve/stub-resolv.conf"}, c.Files[0])
 }
 
+func TestHostConfig_filesNameUnits(t *testing.T) {
+	c, err := newTestRepo(
+		t,
+		map[string]string{
+			"hosts.d/hosts.yml": "alpha:\n  roles:\n    dns:\n",
+			"roles/dns/role.yml": `
+partials:
+  - {partial: dropin, unit: systemd-resolved.service}
+files:
+  - path: /etc/resolv.conf
+    symlink: /run/systemd/resolve/stub-resolv.conf
+    restart: [tailscaled.service]
+  - path: /etc/dns.conf
+    source: dns.conf.tmpl
+    template: true
+    reload: [a.service, b.service, a.service]
+`,
+			"roles/dns/files/dns.conf.tmpl": "{{.Host}}\n",
+			"partials/dropin/partial.yml": `
+params:
+  unit: ~
+files:
+  - {path: /etc/dropin.conf, content: x, restart: ["{unit}"]}
+`,
+		},
+	).open(t).HostConfig("alpha", "debian")
+	require.NoError(t, err)
+	byPath := map[string]FileConfig{}
+	for _, f := range c.Files {
+		byPath[f.Path] = f
+	}
+	assert.Equal(t, Set{"tailscaled.service"}, byPath["/etc/resolv.conf"].Restart)
+	assert.Equal(t, Set{"a.service", "b.service"}, byPath["/etc/dns.conf"].Reload)
+	assert.Equal(t, "alpha\n", byPath["/etc/dns.conf"].Data)
+	assert.Equal(t, Set{"systemd-resolved.service"}, byPath["/etc/dropin.conf"].Restart)
+}
+
 func TestHostConfig_blockScalarFiles(t *testing.T) {
 	tests := []struct {
 		indicator string

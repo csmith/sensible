@@ -2264,6 +2264,60 @@ func TestResources_filesSymlinks(t *testing.T) {
 	}
 }
 
+func TestResources_filesNotifyTheirUnits(t *testing.T) {
+	for _, osFamily := range []string{archLinux, debian} {
+		t.Run(
+			osFamily,
+			func(t *testing.T) {
+				h := testHost(osFamily)
+				h.Config.AUR = nil
+				h.Config.Files = []config.FileConfig{
+					{
+						Path:    "/etc/resolv.conf",
+						Symlink: "/run/systemd/resolve/stub-resolv.conf",
+						Restart: config.Set{"tailscaled.service"},
+					},
+					{
+						Path:    "/etc/app.conf",
+						Data:    "x\n",
+						Reload:  config.Set{"nginx.service", "app.service"},
+						Restart: config.Set{"app.service"},
+					},
+					{
+						Path: "/etc/other.conf",
+						Data: "y\n",
+					},
+				}
+				rs, err := Resources(h)
+				require.NoError(t, err)
+
+				l, ok := find[host.Symlink](rs, "symlink:/etc/resolv.conf")
+				require.True(t, ok)
+				assert.Equal(
+					t,
+					host.ResourceList{
+						host.ServiceAction{Name: "tailscaled.service", Action: "restart"},
+					},
+					l.Notify,
+				)
+				f, ok := find[host.File](rs, "file:/etc/app.conf")
+				require.True(t, ok)
+				assert.Equal(
+					t,
+					host.ResourceList{
+						host.ServiceAction{Name: "nginx.service", Action: "reload"},
+						host.ServiceAction{Name: "app.service", Action: "restart"},
+					},
+					f.Notify,
+				)
+				other, ok := find[host.File](rs, "file:/etc/other.conf")
+				require.True(t, ok)
+				assert.Empty(t, other.Notify)
+			},
+		)
+	}
+}
+
 func TestResources_symlinkAlsoWrittenByAFeature(t *testing.T) {
 	h := testHost(debian)
 	h.Config.AUR = nil

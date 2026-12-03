@@ -24,7 +24,7 @@ certs:
 
 `owner` and `group` apply to the files and to `dir`, and the key is readable
 only by the owner. Units in `reload` or `restart` are reloaded or restarted
-when the files change. A stack that mounts a file with `!cert <name>/<file>`
+when the files change, as they are for [files](files.md#files). A stack that mounts a file with `!cert <name>/<file>`
 is recreated when it changes. Anything else using the files, including a stack
 that mounts them by path, isn't told.
 
