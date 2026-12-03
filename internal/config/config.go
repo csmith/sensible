@@ -235,6 +235,7 @@ type Config struct {
 	// UserServices are users' systemd user units, by user.
 	UserServices map[string]map[string]ServiceState `yaml:"user_services"`
 	Xfconf       []XfconfConfig                     `yaml:"xfconf"`
+	Dconf        []DconfConfig                      `yaml:"dconf"`
 	Leftovers    *LeftoversConfig                   `yaml:"leftovers"`
 	// Snippets are pieces of text, by name, for templated files to use.
 	// Roles' lists concatenate in role name order.
@@ -430,6 +431,15 @@ type XfconfConfig struct {
 	Property string      `yaml:"property"`
 	Type     string      `yaml:"type"`
 	Value    XfconfValue `yaml:"value"`
+}
+
+// DconfConfig is one of a user's dconf keys.
+type DconfConfig struct {
+	User string `yaml:"user"`
+	// Key is its path, e.g. "/org/gnome/desktop/interface/color-scheme".
+	Key string `yaml:"key"`
+	// Value is a GVariant in text form, as `dconf write` takes it.
+	Value string `yaml:"value"`
 }
 
 // XfconfValue is an xfconf setting's value, which a list makes an array.

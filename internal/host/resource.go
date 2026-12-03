@@ -137,6 +137,8 @@ var resourceTypes = registry(
 	DisownedTailscale{},
 	XfconfProperty{},
 	DisownedXfconf{},
+	DconfKey{},
+	DisownedDconf{},
 	DockerNetwork{},
 	DockerNetworks{},
 	SystemdUnits{},
@@ -547,6 +549,22 @@ type XfconfProperty struct {
 // them, but pruning resets each.
 type DisownedXfconf struct{}
 
+// DconfKey sets one of a user's dconf keys, such as a GSettings setting.
+// While the user has a session bus, it's set through it, taking effect at
+// once; otherwise it's written to their user database, for their next login.
+type DconfKey struct {
+	User string `json:"user"`
+	// Key is its path, e.g. "/org/gnome/desktop/interface/color-scheme".
+	Key string `json:"key"`
+	// Value is a GVariant in text form, as `dconf write` takes it.
+	Value string `json:"value"`
+}
+
+// DisownedDconf warns about the keys recorded in DconfRecords that no
+// DconfRecord earlier in the same run declares. Applying never changes them,
+// but pruning resets each.
+type DisownedDconf struct{}
+
 // KeptLeftovers keeps leftovers that match its glob patterns out of every
 // Pruner later in the same run, so they're neither warned about nor pruned.
 type KeptLeftovers struct {
@@ -631,6 +649,10 @@ func (r DisownedTailscale) ID() string { return "disowned-tailscale" }
 func (r XfconfProperty) ID() string { return "xfconf:" + xfconfKey(r.User, r.Channel, r.Property) }
 
 func (r DisownedXfconf) ID() string { return "disowned-xfconf" }
+
+func (r DconfKey) ID() string { return "dconf:" + dconfKey(r.User, r.Key) }
+
+func (r DisownedDconf) ID() string { return "disowned-dconf" }
 
 func (r KeptLeftovers) ID() string {
 	if r.External {

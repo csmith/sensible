@@ -2259,3 +2259,25 @@ func TestHostConfig_xfconfValuesAreStrings(t *testing.T) {
 		c.Xfconf,
 	)
 }
+
+func TestHostConfig_dconfConcatenatesAcrossRoles(t *testing.T) {
+	c, err := newTestRepo(
+		t,
+		map[string]string{
+			"hosts.d/hosts.yml": "alpha:\n  roles: {a:, b:}\n",
+			"roles/a/role.yml": "dconf:\n" +
+				"  - {user: chris, key: /org/gnome/desktop/interface/color-scheme, value: \"'prefer-dark'\"}\n",
+			"roles/b/role.yml": "dconf:\n" +
+				"  - {user: chris, key: /org/gnome/desktop/peripherals/mouse/natural-scroll, value: true}\n",
+		},
+	).open(t).HostConfig("alpha", "debian")
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		[]DconfConfig{
+			{User: "chris", Key: "/org/gnome/desktop/interface/color-scheme", Value: "'prefer-dark'"},
+			{User: "chris", Key: "/org/gnome/desktop/peripherals/mouse/natural-scroll", Value: "true"},
+		},
+		c.Dconf,
+	)
+}

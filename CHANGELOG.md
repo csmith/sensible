@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `xfconf` settings can set arrays, by giving a list as the `value`
+- Add `dconf`, to set single dconf keys for a user, such as GNOME settings
 - Add `sensible secret rekey`, to re-encrypt every secret to new recipients
 - Pocket ID can be told which client metadata documents to accept, and APIs
   can grant access to every client registered with one

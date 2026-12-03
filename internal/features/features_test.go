@@ -2176,7 +2176,8 @@ func TestResources_recordsOnlyPackagesSafeToPrune(t *testing.T) {
 
 // trailingDisowned returns the Disowned resources, requiring them,
 // DisownedPackages, DisownedAptSources, DisownedPacmanRepos,
-// DisownedTailscale and DisownedXfconf to come after every other resource.
+// DisownedTailscale, DisownedXfconf and DisownedDconf to come after every
+// other resource.
 func trailingDisowned(t *testing.T, rs host.ResourceList) []host.Disowned {
 	t.Helper()
 	var disowned []host.Disowned
@@ -2187,7 +2188,7 @@ func trailingDisowned(t *testing.T, rs host.ResourceList) []host.Disowned {
 			disowned = append(disowned, d)
 			trailing = true
 		case host.DisownedPackages, host.DisownedAptSources, host.DisownedPacmanRepos, host.DisownedTailscale,
-			host.DisownedXfconf:
+			host.DisownedXfconf, host.DisownedDconf:
 			trailing = true
 		default:
 			require.False(t, trailing, "%s comes after a disowned resource", r.ID())
@@ -2800,6 +2801,79 @@ func TestResources_xfconfErrors(t *testing.T) {
 		Items: []string{"4"},
 	}
 	h.Config.Xfconf = []config.XfconfConfig{valid, other}
+	_, err := Resources(h)
+	assert.ErrorContains(t, err, "set twice")
+}
+
+func TestResources_dconf(t *testing.T) {
+	for osFamily, packages := range map[string][]string{
+		archLinux: {"dconf", "dbus"},
+		debian:    {"dconf-cli", "dconf-service"},
+	} {
+		t.Run(
+			osFamily,
+			func(t *testing.T) {
+				h := testHost(osFamily)
+				h.Config.AUR.Packages = nil
+				h.Config.Dconf = []config.DconfConfig{
+					{User: "alice", Key: "/org/gnome/desktop/interface/color-scheme", Value: "'prefer-dark'"},
+					// The same value, written differently.
+					{User: "alice", Key: "/org/gnome/desktop/interface/color-scheme", Value: `"prefer-dark"`},
+				}
+				rs, err := Resources(h)
+				require.NoError(t, err)
+				got := ids(rs)
+				want := host.DconfKey{
+					User:  "alice",
+					Key:   "/org/gnome/desktop/interface/color-scheme",
+					Value: "'prefer-dark'",
+				}
+				r, ok := find[host.DconfKey](rs, want.ID())
+				require.True(t, ok)
+				assert.Equal(t, want, r)
+				record := host.DconfRecord("alice", want.Key).ID()
+				assert.Less(t, slices.Index(got, "dir:"+host.DconfRecords), slices.Index(got, record))
+				assert.Less(t, slices.Index(got, "user:alice"), slices.Index(got, want.ID()))
+				for _, p := range packages {
+					i := slices.Index(got, host.Package{Name: p}.ID())
+					assert.GreaterOrEqual(t, i, 0, p)
+					assert.Less(t, i, slices.Index(got, want.ID()), p)
+				}
+				assert.Contains(t, got, "disowned-dconf")
+			},
+		)
+	}
+}
+
+func TestResources_dconfErrors(t *testing.T) {
+	valid := config.DconfConfig{User: "alice", Key: "/org/gnome/desktop/interface/color-scheme", Value: "'default'"}
+	tests := map[string]func(c *config.DconfConfig){
+		"missing user":        func(c *config.DconfConfig) { c.User = "" },
+		"missing value":       func(c *config.DconfConfig) { c.Value = "" },
+		"relative":            func(c *config.DconfConfig) { c.Key = "org/gnome/color-scheme" },
+		"dir":                 func(c *config.DconfConfig) { c.Key = "/org/gnome/" },
+		"empty component":     func(c *config.DconfConfig) { c.Key = "/org//gnome" },
+		"unterminated string": func(c *config.DconfConfig) { c.Value = "'default" },
+		"unbalanced":          func(c *config.DconfConfig) { c.Value = "['a', 'b'" },
+	}
+	for name, mutate := range tests {
+		t.Run(
+			name,
+			func(t *testing.T) {
+				h := testHost(archLinux)
+				c := valid
+				mutate(&c)
+				h.Config.Dconf = []config.DconfConfig{c}
+				_, err := Resources(h)
+				assert.ErrorContains(t, err, "dconf[0]")
+			},
+		)
+	}
+
+	h := testHost(archLinux)
+	other := valid
+	other.Value = "'prefer-dark'"
+	h.Config.Dconf = []config.DconfConfig{valid, other}
 	_, err := Resources(h)
 	assert.ErrorContains(t, err, "set twice")
 }

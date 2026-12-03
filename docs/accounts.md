@@ -134,3 +134,33 @@ at once. Otherwise it's written into the channel's file under
 `~/.config/xfce4/xfconf/xfce-perchannel-xml`, for their next login. Once no
 role sets a property, it's left as it is with a warning, and prune offers to
 reset it to Xfce's default.
+
+## dconf settings
+
+`dconf` sets single dconf keys for a user, such as GNOME and other GLib
+applications' settings, leaving the rest of their database as it is. Each has
+a `user`, a `key` path and a `value`, which is a GVariant in text form, as
+`dconf write` takes it. Strings need their own quotes inside the YAML.
+
+```yaml
+# roles/desktop/role.yml
+dconf:
+  - user: chris
+    key: /org/gnome/desktop/interface/color-scheme
+    value: "'prefer-dark'"
+  - user: chris
+    key: /org/gnome/desktop/input-sources/sources
+    value: "[('xkb', 'gb')]"
+```
+
+A key shows as a change when its value differs from what `dconf read` gives.
+Values are compared by what they mean, so quotes, spacing and how numbers are
+written don't matter, but type annotations such as `uint32` must be written
+where `dconf read` prints them.
+
+While the user is logged in, the key is set through their session, so it
+takes effect at once. Otherwise it's written to their database, under
+`~/.config/dconf`, for their next login. sensible installs dconf, and the
+D-Bus tools it needs when the user isn't logged in. Once no role sets a key,
+it's left as it is with a warning, and prune offers to reset it to its
+default.

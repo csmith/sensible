@@ -76,6 +76,7 @@ func Resources(h Host) (host.ResourceList, error) {
 		files,
 		// After the accounts it's for.
 		xfconf,
+		dconf,
 		// After the packages that install units.
 		services,
 		// After the packages and accounts they're for.
@@ -469,6 +470,7 @@ func disowned(h Host) ([]host.Resource, error) {
 		},
 		host.DisownedTailscale{},
 		host.DisownedXfconf{},
+		host.DisownedDconf{},
 		// Docker reads its settings only when it starts, and restarting it
 		// would stop the containers, so it's left to pick up the change.
 		host.Disowned{

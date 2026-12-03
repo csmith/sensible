@@ -335,3 +335,51 @@ func xfconf(h Host) ([]host.Resource, error) {
 	}
 	return rs, nil
 }
+
+// dconf sets the users' dconf keys roles give, recording each so prune finds
+// those nothing declares any more.
+func dconf(h Host) ([]host.Resource, error) {
+	if len(h.Config.Dconf) == 0 {
+		return nil, nil
+	}
+	// dconf changes keys through its service, which on a host without a
+	// session runs on a bus dbus-run-session starts.
+	rs := []host.Resource{
+		host.Package{Name: "dconf"},
+		host.Package{Name: "dbus"},
+	}
+	if h.Facts.OSFamily == debian {
+		rs = []host.Resource{
+			host.Package{Name: "dconf-cli"},
+			host.Package{Name: "dconf-service"},
+		}
+	}
+	rs = append(rs, host.Dir{Path: host.DconfRecords, Owner: "root", Group: "root", Mode: 0o700})
+	set := map[string]host.DconfKey{}
+	for i, c := range h.Config.Dconf {
+		switch {
+		case c.User == "" || c.Key == "" || c.Value == "":
+			return nil, fmt.Errorf("host %s: dconf[%d] needs a user, key and value", h.Name, i)
+		case !host.ValidDconfKey(c.Key):
+			return nil, fmt.Errorf(
+				"host %s: dconf[%d]: key %q must be a path such as /org/gnome/desktop/interface/color-scheme",
+				h.Name,
+				i,
+				c.Key,
+			)
+		}
+		if err := host.CheckDconfValue(c.Value); err != nil {
+			return nil, fmt.Errorf("host %s: dconf[%d]: %w", h.Name, i, err)
+		}
+		r := host.DconfKey{User: c.User, Key: c.Key, Value: c.Value}
+		if prev, ok := set[r.ID()]; ok {
+			if !host.DconfEqual(prev.Value, r.Value) {
+				return nil, fmt.Errorf("host %s: dconf key %s is set twice for %s", h.Name, c.Key, c.User)
+			}
+			continue
+		}
+		set[r.ID()] = r
+		rs = append(rs, r, host.DconfRecord(c.User, c.Key))
+	}
+	return rs, nil
+}

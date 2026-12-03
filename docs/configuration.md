@@ -74,8 +74,8 @@ a hand-written host file.
 A role's `role.yml` holds the settings it configures, grouped by module.
 Each module is documented on its own page:
 
-- [Accounts and access](accounts.md): `users`, `sudoers`, `sshd`, `pam_rssh`
-  and `xfconf`
+- [Accounts and access](accounts.md): `users`, `sudoers`, `sshd`, `pam_rssh`,
+  `xfconf` and `dconf`
 - [Software](software.md): `packages`, `apt_repos`, `pacman_repos`, `aur`,
   `docker` and `tailscale`
 - [System](system.md): `hostname`, `timezone`, `locale`, `keyboard`, `ntp`,

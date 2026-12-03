@@ -250,9 +250,7 @@ type xfconfBus struct {
 }
 
 func (b xfconfBus) running(ctx context.Context) (bool, error) {
-	if _, err := b.sys.Lstat(b.runtimeDir() + "/bus"); errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	} else if err != nil {
+	if ok, err := hasSessionBus(b.sys, b.user); !ok || err != nil {
 		return false, err
 	}
 	// Calling xfconfd would start it if it isn't running, and one started
@@ -325,17 +323,32 @@ func (b xfconfBus) call(ctx context.Context, dest, object, iface, method string,
 		Cmd{
 			Argv: append([]string{"busctl", "--user", "--json=short", "call", dest, object, iface, method}, args...),
 			User: b.user.Name,
-			Env: map[string]string{
-				"XDG_RUNTIME_DIR":          b.runtimeDir(),
-				"DBUS_SESSION_BUS_ADDRESS": "unix:path=" + b.runtimeDir() + "/bus",
-			},
+			Env:  sessionBusEnv(b.user),
 		},
 	)
 	return res.Stdout, err
 }
 
-func (b xfconfBus) runtimeDir() string {
-	return "/run/user/" + strconv.Itoa(b.user.UID)
+// hasSessionBus reports whether the user's session bus is listening, as it is
+// while they're logged in.
+func hasSessionBus(sys Sys, u UserInfo) (bool, error) {
+	_, err := sys.Lstat(runtimeDir(u) + "/bus")
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// sessionBusEnv points D-Bus clients run as the user at their session bus.
+func sessionBusEnv(u UserInfo) map[string]string {
+	return map[string]string{
+		"XDG_RUNTIME_DIR":          runtimeDir(u),
+		"DBUS_SESSION_BUS_ADDRESS": "unix:path=" + runtimeDir(u) + "/bus",
+	}
+}
+
+func runtimeDir(u UserInfo) string {
+	return "/run/user/" + strconv.Itoa(u.UID)
 }
 
 // busctlValue reads the single value busctl's JSON output holds, unwrapping
