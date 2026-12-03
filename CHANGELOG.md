@@ -10,6 +10,8 @@
 - Hosts that share an OIDC client can be applied one at a time
 - `files` can `reload` or `restart` systemd units when they change
 - Add `keyboard`, to set an Arch host's keyboard layout
+- Roles can depend on other roles with `depends_on`, and wait until they're
+  ready with `ready_when`
 
 ## v1.0.0 - 2026-11-29
 

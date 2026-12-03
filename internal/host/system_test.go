@@ -1059,3 +1059,52 @@ func TestSystemdUnits_FailedDisableKeepsFiles(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, sys.exists("/etc/systemd/system/sensible-old.timer"))
 }
+
+func TestReady_ChecksItsCommand(t *testing.T) {
+	sys := newTestSys(t)
+	r := Ready{Role: "vpn", Command: "vpn status"}
+	sys.on("sh -c vpn status", "", 1)
+
+	change, err := r.Check(context.Background(), sys)
+
+	require.NoError(t, err)
+	assert.Equal(t, Change{Diff: "wait until vpn status succeeds\n"}, change)
+
+	sys.on("sh -c vpn status", "", 0)
+	change, err = r.Check(context.Background(), sys)
+
+	require.NoError(t, err)
+	assert.True(t, change.InSync)
+}
+
+func TestReady_ApplyWaitsForItsCommand(t *testing.T) {
+	sys := newTestSys(t)
+	start := sys.now
+	runs := 0
+	sys.commands["sh -c vpn status"] = func(Cmd) Result {
+		runs++
+		if runs < 3 {
+			return Result{Code: 1}
+		}
+		return Result{}
+	}
+
+	err := Ready{Role: "vpn", Command: "vpn status"}.Apply(context.Background(), sys)
+
+	require.NoError(t, err)
+	assert.Equal(t, 3, runs)
+	assert.Equal(t, 2*readyInterval, sys.now.Sub(start))
+}
+
+func TestReady_ApplyStopsWhenCancelled(t *testing.T) {
+	sys := newTestSys(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	sys.commands["sh -c vpn status"] = func(Cmd) Result {
+		cancel()
+		return Result{Code: 1}
+	}
+
+	err := Ready{Role: "vpn", Command: "vpn status"}.Apply(ctx, sys)
+
+	require.ErrorIs(t, err, context.Canceled)
+}

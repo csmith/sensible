@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (r Service) Check(ctx context.Context, sys Sys) (Change, error) {
@@ -954,6 +955,38 @@ func (r Command) Apply(ctx context.Context, sys Sys) error {
 	}
 	res, err := runPacman(ctx, sys, cmd)
 	return explainStaleSyncDB(res, err)
+}
+
+func (r Ready) Check(ctx context.Context, sys Sys) (Change, error) {
+	ok, err := r.ready(ctx, sys)
+	if err != nil || ok {
+		return Change{InSync: ok}, err
+	}
+	return drift("wait until " + r.Command + " succeeds\n"), nil
+}
+
+// readyInterval is how long Ready waits between runs of its command.
+var readyInterval = 5 * time.Second
+
+func (r Ready) Apply(ctx context.Context, sys Sys) error {
+	for {
+		if ok, err := r.ready(ctx, sys); err != nil || ok {
+			return err
+		}
+		if err := sys.Sleep(ctx, readyInterval); err != nil {
+			return err
+		}
+	}
+}
+
+func (r Ready) ready(ctx context.Context, sys Sys) (bool, error) {
+	res, err := sys.Run(ctx, Cmd{
+		Argv: []string{"sh", "-c", r.Command},
+	})
+	if err != nil {
+		return false, err
+	}
+	return res.Code == 0, nil
 }
 
 func (r TailscaleSet) Check(ctx context.Context, sys Sys) (Change, error) {

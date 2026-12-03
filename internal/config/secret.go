@@ -243,6 +243,9 @@ type generator struct {
 	keys *keyring
 	// created are the new values, which must be saved before they're used.
 	created map[string]string
+	// reuse are new values to give the names in it rather than generating
+	// them.
+	reuse map[string]string
 }
 
 func (g *generator) value(tag *ast.TagNode) (string, error) {
@@ -279,6 +282,13 @@ func (g *generator) value(tag *ast.TagNode) (string, error) {
 		}
 		g.values[name] = value
 		return value, nil
+	}
+	if v, ok := g.reuse[name]; ok {
+		if g.created == nil {
+			g.created = map[string]string{}
+		}
+		g.values[name], g.created[name] = v, v
+		return v, nil
 	}
 	if g.keys.preview {
 		g.values[name] = generatedPlaceholder(name)

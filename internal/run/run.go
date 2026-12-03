@@ -103,6 +103,21 @@ func compiler(repo *config.Repo) func(target, host.Facts) (compiled, error) {
 			return compiled{}, err
 		}
 		c := compiled{resources: resources}
+		err = c.phase(
+			cfg,
+			func(roles []string) (host.ResourceList, error) {
+				some, err := repo.HostConfigOf(t.name, facts.OSFamily, roles, cfg)
+				if err != nil {
+					return nil, err
+				}
+				return features.Resources(
+					features.Host{Name: t.name, Config: some, Facts: facts, SensibleKey: t.sensibleKey},
+				)
+			},
+		)
+		if err != nil {
+			return compiled{}, err
+		}
 		for _, f := range cfg.Files {
 			if f.AcceptRemote {
 				if c.remoteSources == nil {
@@ -360,6 +375,10 @@ func isLocal(name string) bool {
 // compiled is what a host should have.
 type compiled struct {
 	resources host.ResourceList
+	// rounds and phaseOf are set when the host's roles depend on each
+	// other. See phase.
+	rounds  []host.ResourceList
+	phaseOf []int
 	// save keeps values generated for the resources, so later runs use the
 	// same ones. It's nil if nothing was generated.
 	save func() error
@@ -441,6 +460,13 @@ type hostRun struct {
 	// overwrite maps the path of each file whose changes on the host are to
 	// be overwritten to the SHA-256 of what it held.
 	overwrite map[string]string
+	// rounds are applied in turn, each checked first, when an earlier one
+	// has to be fully applied before the next is checked, and phaseOf is
+	// the phase of each resource. updatePackages puts a PackageUpdate
+	// before the first round.
+	rounds         []host.ResourceList
+	phaseOf        []int
+	updatePackages bool
 	// oidcChanged is set when the OIDC changes register a secret generated
 	// for the host, and saveFailed when its generated values couldn't be
 	// saved.
@@ -749,13 +775,19 @@ func (r *Runner) compile(h *hostRun) error {
 			},
 			c.resources...,
 		)
-	}
-	for i, res := range c.resources {
-		if f, ok := res.(host.File); ok && f.Record != "" && h.overwrite[f.Path] != "" {
-			f.Overwrite = h.overwrite[f.Path]
-			c.resources[i] = f
+		if c.phaseOf != nil {
+			c.phaseOf = append([]int{-1}, c.phaseOf...)
 		}
 	}
+	for _, list := range append([]host.ResourceList{c.resources}, c.rounds...) {
+		for i, res := range list {
+			if f, ok := res.(host.File); ok && f.Record != "" && h.overwrite[f.Path] != "" {
+				f.Overwrite = h.overwrite[f.Path]
+				list[i] = f
+			}
+		}
+	}
+	h.rounds, h.phaseOf, h.updatePackages = c.rounds, c.phaseOf, r.UpdatePackages
 	h.resources, h.save, h.unusedSecrets = c.resources, c.save, c.unusedSecrets
 	h.ignored, h.ignore = c.ignored, c.ignore
 	h.oidcClients, h.oidcAPIs, h.oidc = c.oidcClients, c.oidcAPIs, c.oidc
@@ -770,7 +802,8 @@ func (h *hostRun) check() {
 		return
 	}
 	h.checked, h.failed = checked, false
-	for _, c := range checked {
+	h.planRounds()
+	for _, c := range h.checked {
 		if c.Status == host.StatusFailed {
 			h.failed = true
 		}
@@ -813,6 +846,17 @@ func (r *Runner) applyAll(runs []*hostRun, out *renderer) {
 }
 
 func (h *hostRun) apply(out *renderer) {
+	if h.rounds == nil {
+		h.applyChecked(out)
+	} else {
+		h.applyRounds(out)
+	}
+	out.applyDone(h)
+}
+
+// applyChecked applies the resources of the last check, returning whether
+// they all applied.
+func (h *hostRun) applyChecked(out *renderer) bool {
 	done, err := h.agent.apply(
 		func(a host.Applying) { out.applying(h, a) },
 		func(a host.Applied) { out.applied(h, a) },
@@ -824,7 +868,7 @@ func (h *hostRun) apply(out *renderer) {
 	if done.Failed {
 		h.failed = true
 	}
-	out.applyDone(h)
+	return err == nil && !done.Failed
 }
 
 func (h *hostRun) pending() bool {

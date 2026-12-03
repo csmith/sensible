@@ -260,6 +260,9 @@ type Config struct {
 	// Volumes are those of the host's roles and their parents, in path
 	// order.
 	Volumes []Volume `yaml:"-"`
+	// Phases are the host's roles in the order they're applied, by what
+	// they depend on.
+	Phases []Phase `yaml:"-"`
 	// IssuedCerts are the certificates in Certs, ready to be written.
 	IssuedCerts []Cert `yaml:"-"`
 }

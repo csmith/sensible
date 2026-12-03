@@ -189,6 +189,58 @@ children: [jellyfin, sonarr]
 A child is named `parent/child`, so its stack is `parent-child`, and it can
 mount the parent's volumes. See [Compose stacks](stacks.md).
 
+### Dependencies
+
+A host's resources are applied in a fixed order by kind, whichever role
+declares them. `depends_on` lists roles that must be fully applied before any
+of a role's resources are touched, and `ready_when` is a command that must
+succeed, after a role's resources are applied, before the role counts as
+fully applied. The command runs as root with `sh -c`, and can use
+placeholders.
+
+Bringing up a new laptop, say, whose package repository is only reachable
+over Tailscale, and whose Tailscale settings need it logged in:
+
+```yaml
+# roles/vpn/role.yml
+tailscale:
+ready_when: tailscale status --peers=false
+```
+
+```yaml
+# roles/vpn-settings/role.yml
+depends_on: [vpn]
+tailscale:
+  settings: {accept-routes: true}
+```
+
+```yaml
+# roles/tailet/role.yml
+depends_on: [vpn]
+pacman_repos:
+  tailet:
+    servers: [https://tailet.example.ts.net/$arch]
+packages:
+  install: [tailet-tools]
+```
+
+The plan shows `vpn`'s changes, and a `ready vpn` change if it isn't ready
+yet. The resources of the roles that depend on it, that can't be checked
+until it's ready, show as deferred. Apply installs Tailscale, then shows what
+it's waiting for, `… waiting for vpn: tailscale status --peers=false`, and
+checks again every few seconds until someone logs in, with `tailscale up`.
+Then it checks and applies the rest. Once every dependency is met, a host
+plans and applies at once, as if there were none.
+
+Roles are applied in phases: the roles with nothing to wait for first, then
+the roles that depend only on those, and so on. Each phase applies what the
+roles so far declare, but anything that more than one phase adds to, such as
+a merged setting, is only applied once every role is, as is anything that
+removes what isn't declared. A child depends on what its parent does, and
+depending on a parent depends on its children too. A variant's `depends_on`
+adds to `role.yml`'s, and its `ready_when` replaces it. Depending on a role
+the host doesn't have, or roles depending on each other, is an error.
+
 ### Placeholders
 
 A role's own files can use `{host}`, the host's name in `hosts.d`,
@@ -213,7 +265,8 @@ which roles include with arguments. See [Partials](partials.md).
 ## Merging
 
 A host's roles are merged in name order, but the order never matters: two
-roles setting the same value differently is an error, which names both.
+roles setting the same value differently is an error, which names both. The
+order roles are applied in is set by [dependencies](#dependencies).
 Mappings merge key by key, and lists concatenate, with duplicates dropped
 where they'd be meaningless. The exceptions are commands, such as a job's,
 which are single values. The same goes for a role over its partials, and for

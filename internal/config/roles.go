@@ -22,19 +22,62 @@ const paramTag = "!param"
 // HostConfig merges the named host's roles. osFamily is the host's
 // Facts.OSFamily, which picks each role's role.<os>.yml; empty reads none.
 func (r *Repo) HostConfig(name, osFamily string) (Config, error) {
+	return r.hostConfig(name, osFamily, nil, reused{})
+}
+
+// HostConfigOf merges only the given roles of the host, as they are in all,
+// its config with all its roles merged: the values it generated and the
+// certificates it issued, which aren't saved yet, are used rather than made
+// again.
+func (r *Repo) HostConfigOf(name, osFamily string, roles []string, all Config) (Config, error) {
+	reuse := reused{
+		generated: map[string]map[string]string{},
+		certs:     map[string]Cert{},
+	}
+	for _, g := range all.Generated {
+		reuse.generated[g.Name] = g.Generated
+	}
+	for _, c := range all.IssuedCerts {
+		if c.unsaved {
+			reuse.certs[c.Name] = c
+		}
+	}
+	return r.hostConfig(name, osFamily, roles, reuse)
+}
+
+// configRoles are the host's roles to merge, those in only if it isn't nil,
+// and its names.
+func (r *Repo) configRoles(name, osFamily string, only []string) (map[string]RoleParams, hostNames, error) {
 	if err := r.checkHost(name); err != nil {
-		return Config{}, err
+		return nil, hostNames{}, err
 	}
 	if osFamily != "" && !slices.Contains(host.OSFamilies, osFamily) {
-		return Config{}, fmt.Errorf("invalid OS family %q", osFamily)
+		return nil, hostNames{}, fmt.Errorf("invalid OS family %q", osFamily)
 	}
-
 	roles := r.hostRoles(name)
 	hostname, err := r.hostname(name, osFamily, roles)
 	if err != nil {
+		return nil, hostNames{}, err
+	}
+	if only != nil {
+		maps.DeleteFunc(roles, func(role string, _ RoleParams) bool { return !slices.Contains(only, role) })
+	}
+	return roles, hostNames{name: name, hostname: hostname, traits: r.inventory.Hosts[name].Traits}, nil
+}
+
+// reused are the values generated and certificates issued, by name, for an
+// earlier merge of a host's roles.
+type reused struct {
+	generated map[string]map[string]string
+	certs     map[string]Cert
+}
+
+func (r *Repo) hostConfig(name, osFamily string, only []string, reuse reused) (Config, error) {
+	roles, names, err := r.configRoles(name, osFamily, only)
+	if err != nil {
 		return Config{}, err
 	}
-	names := hostNames{name: name, hostname: hostname, traits: r.inventory.Hosts[name].Traits}
+	ordering := map[string]roleOrdering{}
 	var merged ast.Node
 	expansions := map[string]expansion{}
 	set := map[string]setBy{}
@@ -45,12 +88,14 @@ func (r *Repo) HostConfig(name, osFamily string) (Config, error) {
 		gens:        map[string]*generator{},
 		files:       map[*ast.TagNode]string{},
 		secretRoles: map[string]string{},
+		reuse:       reuse.generated,
 	}
 	for _, role := range slices.Sorted(maps.Keys(roles)) {
 		e, err := r.expandRole(names, role, osFamily, roles[role])
 		if err != nil {
 			return Config{}, fmt.Errorf("%s: role %s: %w", name, role, err)
 		}
+		ordering[role] = e.ordering
 		if err := values.resolve(role, e.node); err != nil {
 			return Config{}, fmt.Errorf("%s: %w", name, err)
 		}
@@ -87,7 +132,7 @@ func (r *Repo) HostConfig(name, osFamily string) (Config, error) {
 		return Config{}, fmt.Errorf("%s: %w", name, err)
 	}
 
-	if c.IssuedCerts, err = r.hostCerts(name, c.Certs); err != nil {
+	if c.IssuedCerts, err = r.hostCerts(name, c.Certs, reuse.certs); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", name, err)
 	}
 	// After the certificates, as a stack's !cert tags need to know where
@@ -105,6 +150,9 @@ func (r *Repo) HostConfig(name, osFamily string) (Config, error) {
 	}
 	slices.SortFunc(c.Stacks, func(a, b Stack) int { return strings.Compare(a.Name, b.Name) })
 	c.Volumes = r.hostVolumes(slices.Collect(maps.Keys(roles)))
+	if c.Phases, err = r.phases(ordering); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", name, err)
+	}
 	return c, nil
 }
 
@@ -185,12 +233,15 @@ type hostValues struct {
 	files map[*ast.TagNode]string
 	// secretRoles maps each OIDC client to the role that sets its secret.
 	secretRoles map[string]string
+	// reuse are values generated for an earlier merge of the host's roles,
+	// by stack name.
+	reuse map[string]map[string]string
 }
 
 // resolve gives the !generated tags in node, the role's settings, outside
 // its stack their values: its OIDC clients' secrets and its files' values.
 func (v *hostValues) resolve(role string, node ast.Node) error {
-	gen := &generator{saved: v.saved[stackName(role)], keys: v.keys}
+	gen := &generator{saved: v.saved[stackName(role)], keys: v.keys, reuse: v.reuse[stackName(role)]}
 	v.gens[role] = gen
 	secrets, err := roleOIDCSecrets(role, node, v.secretRoles)
 	if err != nil {
@@ -287,6 +338,7 @@ type expansion struct {
 	migrations ast.Node
 	// placeholders fill the stack's compose file.
 	placeholders roleFiller
+	ordering     roleOrdering
 }
 
 func (r *Repo) expandRole(host hostNames, role, osFamily string, params RoleParams) (expansion, error) {
@@ -302,6 +354,7 @@ func (r *Repo) expandRole(host hostNames, role, osFamily string, params RolePara
 	}
 	var layers []layer
 	var declared ast.Node
+	var ordering roleOrdering
 	placeholders := roleFiller{host: host, stack: stackName(role)}
 	for i, file := range files {
 		// The layout check has made sure role.yml exists unless the role is
@@ -340,6 +393,9 @@ func (r *Repo) expandRole(host hostNames, role, osFamily string, params RolePara
 		if err != nil {
 			return expansion{}, fmt.Errorf("%s: %w", r.path(l.file), err)
 		}
+		if node, err = ordering.split(node); err != nil {
+			return expansion{}, fmt.Errorf("%s: %w", r.path(l.file), err)
+		}
 		if err := resolveSources(node, r.path("roles", role, sourcesDir)); err != nil {
 			return expansion{}, fmt.Errorf("%s: %w", r.path(l.file), err)
 		}
@@ -375,6 +431,7 @@ func (r *Repo) expandRole(host hostNames, role, osFamily string, params RolePara
 		env:          env,
 		migrations:   migrations,
 		placeholders: placeholders,
+		ordering:     ordering,
 	}, nil
 }
 
@@ -1433,4 +1490,151 @@ func vhostText(tag *ast.TagNode) (string, error) {
 
 func normaliseName(name string) string {
 	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
+}
+
+// roleOrdering is when a role is applied: once every role it depends on is
+// fully applied. It's fully applied itself once its resources are, and its
+// ready_when command, if it has one, succeeds.
+type roleOrdering struct {
+	dependsOn []string
+	readyWhen string
+}
+
+// split takes depends_on and ready_when out of a role file's settings. A
+// variant's depends_on adds to role.yml's, and its ready_when replaces it.
+func (o *roleOrdering) split(node ast.Node) (ast.Node, error) {
+	m, ok := node.(*ast.MappingNode)
+	if !ok {
+		return node, nil
+	}
+	rest := ast.Mapping(m.Start, m.IsFlowStyle)
+	for _, v := range m.Values {
+		switch keyString(v.Key) {
+		case dependsOnKey:
+			var roles []string
+			if err := decode(context.Background(), v.Value, &roles); err != nil {
+				return nil, nodeError(v.Value, dependsOnKey+" must be a list of roles")
+			}
+			for _, role := range roles {
+				if !slices.Contains(o.dependsOn, role) {
+					o.dependsOn = append(o.dependsOn, role)
+				}
+			}
+		case readyWhenKey:
+			s, ok := v.Value.(*ast.StringNode)
+			if !ok || strings.TrimSpace(s.Value) == "" {
+				return nil, nodeError(v.Value, readyWhenKey+" must be a command")
+			}
+			o.readyWhen = s.Value
+		default:
+			rest.Values = append(rest.Values, v)
+		}
+	}
+	return rest, nil
+}
+
+const (
+	dependsOnKey = "depends_on"
+	readyWhenKey = "ready_when"
+)
+
+// Phase is some of a host's roles, which are applied once the roles in
+// earlier phases are fully applied.
+type Phase struct {
+	Roles []string
+	// Ready are the commands that must succeed, by role, before the
+	// phase's roles are fully applied.
+	Ready map[string]string
+}
+
+// phases orders the host's roles by what they depend on. A child depends on
+// what its parent does, and depending on a parent depends on its children
+// too. Roles that don't depend on others, or have nothing depend on them,
+// are all in one phase.
+func (r *Repo) phases(ordering map[string]roleOrdering) ([]Phase, error) {
+	deps, err := r.roleDeps(ordering)
+	if err != nil {
+		return nil, err
+	}
+	layer, err := roleLayers(deps, slices.Sorted(maps.Keys(ordering)))
+	if err != nil {
+		return nil, err
+	}
+
+	var phases []Phase
+	for _, role := range slices.Sorted(maps.Keys(ordering)) {
+		for len(phases) <= layer[role] {
+			phases = append(phases, Phase{})
+		}
+		p := &phases[layer[role]]
+		p.Roles = append(p.Roles, role)
+		if cmd := ordering[role].readyWhen; cmd != "" {
+			if p.Ready == nil {
+				p.Ready = map[string]string{}
+			}
+			p.Ready[role] = cmd
+		}
+	}
+	return phases, nil
+}
+
+// roleDeps are the roles each role depends on, with what its parent does and
+// the children of those that are parents.
+func (r *Repo) roleDeps(ordering map[string]roleOrdering) (map[string][]string, error) {
+	deps := map[string][]string{}
+	for _, role := range slices.Sorted(maps.Keys(ordering)) {
+		named := slices.Clone(ordering[role].dependsOn)
+		if parent, _, ok := strings.Cut(role, "/"); ok {
+			named = append(named, ordering[parent].dependsOn...)
+		}
+		for _, dep := range named {
+			if _, ok := ordering[dep]; !ok {
+				return nil, fmt.Errorf("role %s depends on %s, which the host doesn't have", role, dep)
+			}
+			for _, d := range append([]string{dep}, r.roles[dep]...) {
+				if _, ok := ordering[d]; ok && !slices.Contains(deps[role], d) {
+					deps[role] = append(deps[role], d)
+				}
+			}
+		}
+	}
+	return deps, nil
+}
+
+// roleLayers numbers each role one more than the highest of those it
+// depends on, from 0.
+func roleLayers(deps map[string][]string, roles []string) (map[string]int, error) {
+	layer := map[string]int{}
+	var visit func(role string, path []string) error
+	visit = func(role string, path []string) error {
+		if i := slices.Index(path, role); i >= 0 {
+			return fmt.Errorf("roles %s depend on each other", joinNames(slices.Sorted(slices.Values(path[i:]))))
+		}
+		if _, ok := layer[role]; ok {
+			return nil
+		}
+		l := 0
+		for _, dep := range deps[role] {
+			if err := visit(dep, slices.Concat(path, []string{role})); err != nil {
+				return err
+			}
+			l = max(l, layer[dep]+1)
+		}
+		layer[role] = l
+		return nil
+	}
+	for _, role := range roles {
+		if err := visit(role, nil); err != nil {
+			return nil, err
+		}
+	}
+	return layer, nil
+}
+
+// joinNames lists names as "a, b and c".
+func joinNames(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }

@@ -194,7 +194,7 @@ func (d *partialDef) split(node ast.Node) (ast.Node, error) {
 			}
 			// Kept for check, as its arguments can hold placeholders.
 			body.Values = append(body.Values, v)
-		case "children":
+		case "children", dependsOnKey, readyWhenKey:
 			return nil, nodeError(v.Key, "a partial can't set "+key)
 		default:
 			body.Values = append(body.Values, v)

@@ -102,11 +102,11 @@ func (s savedCert) yaml(prefix string) string {
 
 // hostCerts gives the host's certificates, issuing those that are missing,
 // close to expiry or no longer match their config.
-func (r *Repo) hostCerts(name string, configs map[string]CertConfig) ([]Cert, error) {
+func (r *Repo) hostCerts(name string, configs map[string]CertConfig, issued map[string]Cert) ([]Cert, error) {
 	var certs []Cert
 	dirs := map[string]string{}
 	for _, certName := range slices.Sorted(maps.Keys(configs)) {
-		cert, err := r.hostCert(name, certName, configs[certName])
+		cert, err := r.hostCert(name, certName, configs[certName], issued[certName])
 		if err != nil {
 			return nil, fmt.Errorf("certs: %s: %w", certName, err)
 		}
@@ -119,7 +119,7 @@ func (r *Repo) hostCerts(name string, configs map[string]CertConfig) ([]Cert, er
 	return certs, nil
 }
 
-func (r *Repo) hostCert(host, name string, cfg CertConfig) (Cert, error) {
+func (r *Repo) hostCert(host, name string, cfg CertConfig, issued Cert) (Cert, error) {
 	if !generatedName.MatchString(name) {
 		return Cert{}, errors.New("a certificate's name must be letters, digits, \"-\" and \"_\"")
 	}
@@ -169,8 +169,12 @@ func (r *Repo) hostCert(host, name string, cfg CertConfig) (Cert, error) {
 		return out, nil
 	}
 	out.CACert = ca.certPEM
-	out.Cert, out.Key, err = ca.issue(spec, now)
 	out.unsaved = true
+	if issued.unsaved {
+		out.Cert, out.Key = issued.Cert, issued.Key
+		return out, nil
+	}
+	out.Cert, out.Key, err = ca.issue(spec, now)
 	return out, err
 }
 

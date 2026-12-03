@@ -568,6 +568,11 @@ func (r *renderer) applying(h *hostRun, a host.Applying) {
 	r.lock()
 	defer r.unlock()
 	r.startApplyLocked(h)
+	for _, res := range h.resources {
+		if ready, ok := res.(host.Ready); ok && ready.ID() == a.ID && !a.Handler {
+			r.applyLineLocked(h, r.p.change("…")+" waiting for "+ready.Role+": "+ready.Command)
+		}
+	}
 	if !r.live {
 		return
 	}
@@ -650,6 +655,29 @@ func (r *renderer) quietRecordLocked(h *hostRun, a host.Applied) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// newRound starts showing the results of another of h's rounds, which
+// arrive in the order its resources were checked.
+func (r *renderer) newRound(h *hostRun) {
+	r.lock()
+	defer r.unlock()
+	r.position[h] = 0
+}
+
+// checkFailed shows the resources of one of h's rounds that couldn't be
+// checked, which stop it being applied.
+func (r *renderer) checkFailed(h *hostRun) {
+	r.lock()
+	defer r.unlock()
+	for _, c := range h.checked {
+		if c.Status != host.StatusFailed {
+			continue
+		}
+		for _, l := range r.p.failure(displayID(c.ID) + ": " + c.Error) {
+			r.applyLineLocked(h, l)
+		}
 	}
 }
 

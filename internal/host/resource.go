@@ -125,6 +125,7 @@ var resourceTypes = registry(
 	CommentOut{},
 	Download{},
 	Command{},
+	Ready{},
 	OwnedDir{},
 	ComposeStack{},
 	ComposeProjects{},
@@ -453,6 +454,13 @@ type Command struct {
 	Packages []string `json:"packages,omitempty"`
 }
 
+// Ready waits for a role to be fully applied: for Command, run as root
+// with sh -c, to succeed. Checking it runs Command once.
+type Ready struct {
+	Role    string `json:"role"`
+	Command string `json:"command"`
+}
+
 // OwnedDir removes every entry in Path that no File, Dir or AptRepo earlier
 // in the same run declared. It's skipped if anything on the host failed.
 type OwnedDir struct {
@@ -624,6 +632,7 @@ func (r CommentOut) ID() string { return "comment-out:" + r.Glob + ":" + r.Regex
 func (r Download) ID() string { return "download:" + r.Path }
 
 func (r Command) ID() string        { return "command:" + r.Name }
+func (r Ready) ID() string          { return "ready:" + r.Role }
 func (r Command) watches() []string { return r.Watch }
 
 func (r OwnedDir) ID() string             { return "owned-dir:" + r.Path }

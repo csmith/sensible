@@ -48,7 +48,9 @@ as the plan:
   change triggers, such as reloading a service, which runs once after the
   host's other changes.
 - `?` is deferred: it depends on an earlier change, such as a package from a
-  repository that isn't added yet, so it's checked again during apply.
+  repository that isn't added yet, or a role that isn't
+  [fully applied](configuration.md#dependencies), so it's checked again during
+  apply.
 - `!` is a warning about something apply won't change, such as leftovers for
   prune, something `leftovers.external` expects that's missing, or a host that
   needs a reboot.
