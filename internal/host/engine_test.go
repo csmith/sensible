@@ -420,7 +420,10 @@ func TestEngine_DisownedAptSourcesKeepsWhatApplyDoesNotDeclare(t *testing.T) {
 	}
 	assert.Equal(t, []string{AptSourcesDir + "/debian.sources", AptKeyringsDir + "/example.asc"}, leftovers())
 
-	require.NoError(t, e.remove(context.Background(), list, "disowned-apt-sources", AptSourcesDir+"/debian.sources", false))
+	require.NoError(
+		t,
+		e.remove(context.Background(), list, "disowned-apt-sources", AptSourcesDir+"/debian.sources", false),
+	)
 	assert.False(t, sys.exists(AptSourcesDir+"/debian.sources"))
 	assert.Equal(t, []string{AptKeyringsDir + "/debian.gpg", AptKeyringsDir + "/example.asc"}, leftovers())
 }

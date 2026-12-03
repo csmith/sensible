@@ -101,8 +101,7 @@ func unitActions(st unitState, enabled, masked bool) []string {
 }
 
 func (r Service) state(ctx context.Context, sys Sys) (unitState, error) {
-	props, err := unitProperties(
-		ctx,
+	props, err := unitProperties(ctx,
 		sys,
 		r.Name,
 		"LoadState",
@@ -296,8 +295,7 @@ func (r UserService) state(ctx context.Context, sys Sys) (userUnitState, error) 
 	if !st.manager {
 		return st, nil
 	}
-	res, err = runOK(
-		ctx,
+	res, err = runOK(ctx,
 		sys,
 		r.online(
 			st,

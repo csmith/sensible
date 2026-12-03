@@ -267,8 +267,7 @@ func (b xfconfBus) running(ctx context.Context) (bool, error) {
 	}
 	// Calling xfconfd would start it if it isn't running, and one started
 	// outside a session may not save what it's given before it exits.
-	out, err := b.call(
-		ctx,
+	out, err := b.call(ctx,
 		"org.freedesktop.DBus",
 		"/org/freedesktop/DBus",
 		"org.freedesktop.DBus",
@@ -329,8 +328,7 @@ func (b xfconfBus) xfconf(ctx context.Context, method string, args ...string) (s
 }
 
 func (b xfconfBus) call(ctx context.Context, dest, object, iface, method string, args ...string) (string, error) {
-	res, err := runOK(
-		ctx,
+	res, err := runOK(ctx,
 		b.sys,
 		Cmd{
 			Argv: append([]string{"busctl", "--user", "--json=short", "call", dest, object, iface, method}, args...),

@@ -100,8 +100,7 @@ func (p *pocketID) Groups(ctx context.Context) (map[string]string, error) {
 		Name string `json:"name"`
 	}
 	groups := map[string]string{}
-	err := eachPage(
-		ctx,
+	err := eachPage(ctx,
 		p,
 		"/api/user-groups",
 		func(g group) {
@@ -158,8 +157,7 @@ func (p *pocketID) SetLogo(ctx context.Context, id string, dark bool, name strin
 	if err := w.Close(); err != nil {
 		return err
 	}
-	return p.send(
-		ctx,
+	return p.send(ctx,
 		http.MethodPost,
 		clientPath(id)+"/logo?"+url.Values{
 			"light": {strconv.FormatBool(!dark)},
@@ -299,8 +297,7 @@ func (p *pocketID) Grants(ctx context.Context, id string) (map[string]oidcGrant,
 		ClientPermissionIDs        []string `json:"clientPermissionIds"`
 	}
 	grants := map[string]oidcGrant{}
-	err := eachPage(
-		ctx,
+	err := eachPage(ctx,
 		p,
 		apiPath(id)+"/clients",
 		func(a access) {

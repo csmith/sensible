@@ -305,10 +305,21 @@ func TestServe_ForgetsRecordedLeftovers(t *testing.T) {
 	}
 
 	require.NoError(t, ta.ctrl.Send(Prune{}))
-	assert.Equal(t, Leftovers{ID: "volumes:/srv/volumes", Items: []string{"/srv/volumes/old"}}, ta.receive(t))
 	assert.Equal(
 		t,
-		Leftovers{ID: "disowned:files", Items: []string{f.Path}, Forgettable: []string{f.Path}},
+		Leftovers{
+			ID:    "volumes:/srv/volumes",
+			Items: []string{"/srv/volumes/old"},
+		},
+		ta.receive(t),
+	)
+	assert.Equal(
+		t,
+		Leftovers{
+			ID:          "disowned:files",
+			Items:       []string{f.Path},
+			Forgettable: []string{f.Path},
+		},
 		ta.receive(t),
 	)
 	assert.Equal(t, Done{}, ta.receive(t))

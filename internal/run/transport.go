@@ -35,8 +35,7 @@ type OpenSSH struct {
 }
 
 func (o *OpenSSH) Start(ctx context.Context) (*AgentPipe, error) {
-	client, err := dialSSH(
-		ctx,
+	client, err := dialSSH(ctx,
 		o.Address,
 		&ssh.ClientConfig{
 			User:              features.SensibleUser,

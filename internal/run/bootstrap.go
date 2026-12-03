@@ -368,8 +368,7 @@ func (b *bootstrapper) install(ctx context.Context, user string, keyring sshagen
 	}
 	auth = append(auth, ssh.PasswordCallback(ask), ssh.KeyboardInteractive(answer))
 
-	client, err := dialSSH(
-		ctx,
+	client, err := dialSSH(ctx,
 		b.address,
 		&ssh.ClientConfig{
 			User:              user,

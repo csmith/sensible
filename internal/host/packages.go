@@ -73,8 +73,7 @@ func (r Package) install(ctx context.Context, sys Sys, family string) error {
 	if r.Deb != "" {
 		target = r.Deb
 	}
-	_, err := runOK(
-		ctx,
+	_, err := runOK(ctx,
 		sys,
 		aptGet("install", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", target),
 	)
@@ -790,8 +789,7 @@ func (r PacmanRepo) sync(ctx context.Context, sys Sys) error {
 	if current != r.conf() || !synced {
 		// The section alone is the config, so no other repo is refreshed.
 		// It's read from stdin, so the file is only written once it works.
-		_, err := runPacman(
-			ctx,
+		_, err := runPacman(ctx,
 			sys,
 			Cmd{
 				Argv:  []string{"pacman", "--config", "/dev/stdin", "--arch", "auto", "-Sy", "--noconfirm"},
@@ -1047,8 +1045,7 @@ func (r AURPackage) Apply(ctx context.Context, sys Sys) error {
 		}
 		installed = db.installed[r.Name]
 	}
-	res, err := runPacman(
-		ctx,
+	res, err := runPacman(ctx,
 		sys,
 		Cmd{
 			Argv: []string{"paru", "-S", "--needed", "--noconfirm", "--skipreview", "--removemake", r.Name},
@@ -1104,8 +1101,7 @@ func (r PackageUpdate) Apply(ctx context.Context, sys Sys) error {
 		return err
 	}
 	st.aptUpdated = true
-	_, err = runOK(
-		ctx,
+	_, err = runOK(ctx,
 		sys,
 		aptGet("full-upgrade", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"),
 	)
@@ -1248,8 +1244,7 @@ func (r DisownedPackages) Apply(ctx context.Context, sys Sys) error {
 // recorded or installed by hand, as "package <name>".
 func (r DisownedPackages) Leftovers(ctx context.Context, sys Sys) ([]string, error) {
 	var extra []string
-	err := eachRecorded(
-		ctx,
+	err := eachRecorded(ctx,
 		sys,
 		func(name string, installed bool) {
 			if installed {
@@ -1387,8 +1382,7 @@ func (r DisownedPackages) Prune(ctx context.Context, sys Sys, item string) error
 // installed.
 func (r DisownedPackages) goneRecords(ctx context.Context, sys Sys) ([]string, error) {
 	var gone []string
-	err := eachRecorded(
-		ctx,
+	err := eachRecorded(ctx,
 		sys,
 		func(name string, installed bool) {
 			if !installed {

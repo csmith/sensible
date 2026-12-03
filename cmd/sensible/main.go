@@ -113,8 +113,7 @@ func command(ctx context.Context, name string, args []string) error {
 
 	switch {
 	case name == "bootstrap" && len(args) == 1:
-		return run.Bootstrap(
-			ctx,
+		return run.Bootstrap(ctx,
 			run.BootstrapOptions{
 				ConfigDir: *configDir,
 				Host:      args[0],
@@ -128,8 +127,7 @@ func command(ctx context.Context, name string, args []string) error {
 	case name == "bootstrap-binary" && len(args) == 0 && *output != "":
 		return run.BootstrapBinary(ctx, run.BootstrapBinaryOptions{ConfigDir: *configDir, Output: *output, Arch: *arch})
 	case name == "apply":
-		return run.Run(
-			ctx,
+		return run.Run(ctx,
 			run.Options{
 				ConfigDir: *configDir,
 				Hosts:     args,
@@ -143,8 +141,7 @@ func command(ctx context.Context, name string, args []string) error {
 	case name == "facts":
 		return run.Facts(ctx, *configDir, args, os.Stdout)
 	case name == "render":
-		return run.Render(
-			ctx,
+		return run.Render(ctx,
 			run.RenderOptions{
 				ConfigDir: *configDir,
 				Hosts:     args,

@@ -650,7 +650,15 @@ func TestUsers_ForgetUnmarksAccount(t *testing.T) {
 	sys.on("usermod *", "", 0)
 	e := &engine{sys: sys, log: io.Discard}
 
-	err := e.remove(context.Background(), ResourceList{Users{}}, "users", "user carol", true)
+	err := e.remove(
+		context.Background(),
+		ResourceList{
+			Users{},
+		},
+		"users",
+		"user carol",
+		true,
+	)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"usermod --comment Carol carol"}, sys.ran)
