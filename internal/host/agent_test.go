@@ -285,6 +285,44 @@ func TestServe_PruneListsAndRemovesLeftovers(t *testing.T) {
 	assert.True(t, sys.exists("/etc/os-release"))
 }
 
+func TestServe_ForgetsRecordedLeftovers(t *testing.T) {
+	ta := startAgent(t, nil)
+	ta.receive(t)
+	sys := ta.agent.sys.(*testSys)
+	const dir = WrittenDir + "/files"
+	f := File{Path: "/etc/zram.conf", Content: "[zram0]\n"}
+	record := WrittenRecordIn(dir, f)
+	sys.write(f.Path, f.Content)
+	sys.write(record.Path, record.Content)
+	sys.write("/srv/volumes/old/data", "")
+	resources := ResourceList{
+		Volumes{Path: "/srv/volumes"},
+		Disowned{Name: "files", Records: dir},
+	}
+	require.NoError(t, ta.ctrl.Send(Check{Resources: resources}))
+	for range len(resources) + 1 {
+		ta.receive(t)
+	}
+
+	require.NoError(t, ta.ctrl.Send(Prune{}))
+	assert.Equal(t, Leftovers{ID: "volumes:/srv/volumes", Items: []string{"/srv/volumes/old"}}, ta.receive(t))
+	assert.Equal(
+		t,
+		Leftovers{ID: "disowned:files", Items: []string{f.Path}, Forgettable: []string{f.Path}},
+		ta.receive(t),
+	)
+	assert.Equal(t, Done{}, ta.receive(t))
+
+	require.NoError(t, ta.ctrl.Send(Remove{ID: "volumes:/srv/volumes", Item: "/srv/volumes/old", Forget: true}))
+	assert.Contains(t, ta.receive(t).(Removed).Error, "can't be forgotten")
+	assert.True(t, sys.exists("/srv/volumes/old/data"))
+
+	require.NoError(t, ta.ctrl.Send(Remove{ID: "disowned:files", Item: f.Path, Forget: true}))
+	assert.Equal(t, Removed{ID: "disowned:files", Item: f.Path}, ta.receive(t))
+	assert.True(t, sys.exists(f.Path))
+	assert.False(t, sys.exists(record.Path))
+}
+
 func TestServe_PreviewsOnlyListedLeftovers(t *testing.T) {
 	ta := startAgent(t, nil)
 	ta.receive(t)

@@ -453,6 +453,30 @@ func (r Disowned) Prune(ctx context.Context, sys Sys, item string) error {
 	return nil
 }
 
+// Recorded reports whether item is known only by its record. Directories
+// and checkouts are recognised without one, so those matching Paths aren't.
+func (r Disowned) Recorded(_ context.Context, sys Sys, item string) (bool, error) {
+	if r.Records == "" {
+		return false, nil
+	}
+	if r.Dirs || r.Checkouts {
+		for _, pattern := range r.Paths {
+			if ok, _ := filepath.Match(pattern, item); ok {
+				return false, nil
+			}
+		}
+	}
+	_, err := sys.Lstat(r.recordPath(item))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (r Disowned) Forget(_ context.Context, sys Sys, item string) error {
+	return sys.RemoveAll(r.recordPath(item))
+}
+
 func (r KeptLeftovers) Check(ctx context.Context, sys Sys) (Change, error) {
 	if !r.External {
 		return Change{InSync: true}, nil

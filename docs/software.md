@@ -166,5 +166,5 @@ are only set when they differ; others are set on every apply.
 setting, or `tailscale`, doesn't undo it: the host keeps advertising an exit
 node, say. Apply warns about settings sensible set that nothing declares any
 more, and prune offers to reset each to Tailscale's default. Prune can't
-reset a flag whose default sensible doesn't know; set it by hand, then ignore
+reset a flag whose default sensible doesn't know; set it by hand, then forget
 it.

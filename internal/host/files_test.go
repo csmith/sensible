@@ -669,6 +669,31 @@ func TestDisowned_RecordsFindsFilesAtAnyPath(t *testing.T) {
 	assert.True(t, sys.exists(docker.Path))
 }
 
+func TestDisowned_ForgetKeepsTheFile(t *testing.T) {
+	sys := newTestSys(t)
+	const dir = WrittenDir + "/files"
+	f := File{Path: "/etc/zram.conf", Content: "[zram0]\n"}
+	record := WrittenRecordIn(dir, f)
+	sys.write(f.Path, f.Content)
+	sys.write(record.Path, record.Content)
+	r := Disowned{Name: "files", Records: dir}
+	ctx := withRunState(context.Background(), newRunState())
+
+	recorded, err := r.Recorded(ctx, sys, f.Path)
+	require.NoError(t, err)
+	assert.True(t, recorded)
+	require.NoError(t, r.Forget(ctx, sys, f.Path))
+
+	assert.True(t, sys.exists(f.Path))
+	assert.False(t, sys.exists(record.Path))
+	got, err := r.Leftovers(ctx, sys)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	change, err := r.Check(ctx, sys)
+	require.NoError(t, err)
+	assert.Equal(t, Change{InSync: true}, change)
+}
+
 func TestDisowned_DirsFindsEmptyDirectories(t *testing.T) {
 	sys := newTestSys(t)
 	const dir = WrittenDir + "/directories"
@@ -739,6 +764,13 @@ func TestDisowned_CheckoutsFindsCheckouts(t *testing.T) {
 	require.NoError(t, r.Apply(ctx, sys))
 	assert.True(t, sys.exists(recordPath(dir, "/srv/old")))
 	assert.False(t, sys.exists(recordPath(dir, "/srv/gone")))
+
+	recorded, err := r.Recorded(ctx, sys, "/srv/old")
+	require.NoError(t, err)
+	assert.True(t, recorded)
+	recorded, err = r.Recorded(ctx, sys, "/usr/share/oh-my-zsh")
+	require.NoError(t, err)
+	assert.False(t, recorded, "found by its path, so forgetting wouldn't stop it being listed")
 
 	require.NoError(t, r.Prune(ctx, sys, "/srv/old"))
 	assert.False(t, sys.exists("/srv/old"))

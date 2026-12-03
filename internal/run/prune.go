@@ -56,7 +56,10 @@ type leftover struct {
 	// label says what's removed, e.g. a path.
 	label  string
 	remove func() error
-	// ignore, if set, records that it's meant to stay.
+	// forget, if set, drops sensible's record of it, so it stays as it is
+	// and is no longer sensible's.
+	forget func() error
+	// ignore, if set and forget isn't, records that it's meant to stay.
 	ignore func() error
 	// preview, if set, shows what's there.
 	preview func() (host.Previewed, error)
@@ -141,9 +144,13 @@ func (r *Runner) pruneOne(out *renderer, l *leftover) (bool, error) {
 	if l.note != "" {
 		prompt += strings.ToUpper(l.note[:1]) + l.note[1:] + ". "
 	}
+	keep, keepWord, kept := l.ignore, "ignore", "ignored"
+	if l.forget != nil {
+		keep, keepWord, kept = l.forget, "forget", "forgotten"
+	}
 	choices := "y/N"
-	if l.ignore != nil {
-		choices += "/i"
+	if keep != nil {
+		choices += "/" + keepWord[:1]
 	}
 	if l.preview != nil {
 		choices += "/p"
@@ -160,21 +167,21 @@ func (r *Runner) pruneOne(out *renderer, l *leftover) (bool, error) {
 		}
 		out.item(previewLines(l, out.p)...)
 	}
-	ignore := l.ignore != nil && (answer == "i" || answer == "ignore")
-	if !ignore && answer != "y" && answer != "yes" {
+	keeping := keep != nil && (answer == keepWord[:1] || answer == keepWord)
+	if !keeping && answer != "y" && answer != "yes" {
 		out.item(out.p.dim("- " + l.h.name + ": " + l.label + "  kept"))
 		return true, nil
 	}
 	act := l.remove
-	if ignore {
-		act = l.ignore
+	if keeping {
+		act = keep
 	}
 	if err := act(); err != nil {
 		out.item(out.p.failure(l.h.name + ": " + l.label + ": " + err.Error())...)
 		return false, nil
 	}
-	if ignore {
-		out.item(out.p.dim("- " + l.h.name + ": " + l.label + "  ignored"))
+	if keeping {
+		out.item(out.p.dim("- " + l.h.name + ": " + l.label + "  " + kept))
 		return true, nil
 	}
 	l.removed = true
@@ -212,8 +219,10 @@ func (h *hostRun) findLeftovers() {
 			h.unlisted = append(h.unlisted, f)
 		}
 		for _, item := range f.Items {
-			l := &leftover{h: h, label: item, remove: func() error { return h.agent.remove(f.ID, item) }}
-			if h.ignore != nil {
+			l := &leftover{h: h, label: item, remove: func() error { return h.agent.remove(f.ID, item, false) }}
+			if slices.Contains(f.Forgettable, item) {
+				l.forget = func() error { return h.agent.remove(f.ID, item, true) }
+			} else if h.ignore != nil {
 				l.ignore = func() error { return h.ignore(f.ID, item) }
 			}
 			if filepath.IsAbs(item) {
@@ -330,8 +339,8 @@ func (a *agent) leftovers() ([]host.Leftovers, error) {
 	}
 }
 
-func (a *agent) remove(id, item string) error {
-	if err := a.conn.Send(host.Remove{ID: id, Item: item}); err != nil {
+func (a *agent) remove(id, item string, forget bool) error {
+	if err := a.conn.Send(host.Remove{ID: id, Item: item, Forget: forget}); err != nil {
 		return err
 	}
 	removed, err := receive[host.Removed](a)

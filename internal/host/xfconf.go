@@ -122,6 +122,18 @@ func (r DisownedXfconf) Leftovers(ctx context.Context, sys Sys) ([]string, error
 	return extra, nil
 }
 
+func (r DisownedXfconf) Recorded(context.Context, Sys, string) (bool, error) {
+	return true, nil
+}
+
+func (r DisownedXfconf) Forget(_ context.Context, sys Sys, item string) error {
+	key, ok := strings.CutPrefix(item, xfconfItem)
+	if !ok || key == "" {
+		return fmt.Errorf("%q isn't one of these leftovers", item)
+	}
+	return sys.RemoveAll(recordPath(XfconfRecords, key))
+}
+
 // Prune resets the property, so the channel's system default applies again,
 // and forgets it. A user who no longer exists has nothing to reset.
 func (r DisownedXfconf) Prune(ctx context.Context, sys Sys, item string) error {

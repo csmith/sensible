@@ -12,6 +12,8 @@
 - Add `keyboard`, to set an Arch host's keyboard layout
 - Roles can depend on other roles with `depends_on`, and wait until they're
   ready with `ready_when`
+- Prune keeps what sensible put on a host by forgetting it (`f`), rather than
+  ignoring it in the host's state file
 
 ## v1.0.0 - 2026-11-29
 

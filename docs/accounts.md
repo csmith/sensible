@@ -33,7 +33,7 @@ users:
 
 Accounts sensible creates are marked as its own. Once nothing declares one,
 apply warns about it, and prune offers to remove it, along with its home if
-it owns it.
+it owns it, or to forget it, which takes the mark off.
 
 ## Sudoers
 

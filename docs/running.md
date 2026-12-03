@@ -163,11 +163,16 @@ Prune lists those leftovers and asks about each:
 Remove /srv/volumes/old-stack from web1? [y/N/i/p]
 ```
 
-Answering `p` shows what's at a path before asking again. Answering `i`
-keeps it and stops apply and prune mentioning it again, by adding it under
-`ignored` in the host's `hosts.d/<host>.state.yml`. Delete the entry there to
-see it again. For leftovers expected on many hosts, see
-[`leftovers`](files.md#leftovers).
+Answering `p` shows what's at a path before asking again. To keep a
+leftover, and stop apply and prune mentioning it again:
+
+- For something sensible only knows it put there by its own record, such as
+  a file it wrote, an account it created or an OIDC client, prune offers `f`
+  instead of `i`. Answering `f` forgets it: sensible drops its record, leaving
+  the thing itself as it is and no longer sensible's.
+- For anything else, answering `i` adds it under `ignored` in the host's
+  `hosts.d/<host>.state.yml`. Delete the entry there to see it again. For
+  leftovers expected on many hosts, see [`leftovers`](files.md#leftovers).
 
 A host with changes still to apply is skipped, as its leftovers may change
 once they're applied. Generated secrets a role no longer uses are offered

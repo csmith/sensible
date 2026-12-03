@@ -81,6 +81,46 @@ func TestPrune_ignoreAnswerRecordsTheLeftover(t *testing.T) {
 	assert.Contains(t, f.out.String(), "  - acidburn: /srv/volumes/old  ignored\n")
 }
 
+func TestPrune_forgetAnswerDropsTheRecordInsteadOfIgnoring(t *testing.T) {
+	f := newRunnerFixture(t, pruneResources)
+	f.runner.Compile = func(target, host.Facts) (compiled, error) {
+		return compiled{
+			resources: pruneResources,
+			ignore: func(id, item string) error {
+				t.Errorf("ignored %s %s", id, item)
+				return nil
+			},
+		}, nil
+	}
+	f.runner.Ask = func(prompt string) (string, error) {
+		f.confirmed = append(f.confirmed, prompt)
+		return "f", nil
+	}
+	agent := &fakeAgent{
+		leftovers: map[string][]string{
+			"volumes:/srv/volumes": {"/srv/volumes/old", "/srv/volumes/written"},
+		},
+		forgettable: map[string][]string{
+			"volumes:/srv/volumes": {"/srv/volumes/written"},
+		},
+	}
+
+	err := f.runner.Prune(t.Context(), []target{f.target("acidburn", agent)})
+
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		[]string{
+			"Remove /srv/volumes/old from acidburn? [y/N/i/p] ",
+			"Remove /srv/volumes/written from acidburn? [y/N/f/p] ",
+		},
+		f.confirmed,
+	)
+	assert.Empty(t, agent.removed)
+	assert.Equal(t, []string{"/srv/volumes/written"}, agent.forgotten)
+	assert.Contains(t, f.out.String(), "  - acidburn: /srv/volumes/written  forgotten\n")
+}
+
 func TestPrune_previewShowsAPathThenAsksAgain(t *testing.T) {
 	f := newRunnerFixture(t, pruneResources)
 	answers := []string{"p", "preview", "y"}

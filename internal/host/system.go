@@ -705,6 +705,18 @@ func isMarked(gecos string) bool {
 	return len(parts) >= 5 && parts[4] == accountMarker
 }
 
+// unmarked drops the mark from gecos, along with the empty fields it needed.
+func unmarked(gecos string) string {
+	parts := strings.Split(gecos, ",")
+	if len(parts) >= 5 && parts[4] == accountMarker {
+		parts[4] = ""
+	}
+	for len(parts) > 1 && parts[len(parts)-1] == "" {
+		parts = parts[:len(parts)-1]
+	}
+	return strings.Join(parts, ",")
+}
+
 func marked(gecos string) string {
 	parts := strings.Split(gecos, ",")
 	for len(parts) < 5 {
@@ -769,6 +781,29 @@ func (r Users) Prune(ctx context.Context, sys Sys, item string) error {
 		args = append(args, "--remove")
 	}
 	_, err := runOK(ctx, sys, argv(append(args, name)...))
+	return err
+}
+
+func (r Users) Recorded(context.Context, Sys, string) (bool, error) {
+	return true, nil
+}
+
+// Forget takes sensible's mark off the account, keeping it and its home.
+func (r Users) Forget(ctx context.Context, sys Sys, item string) error {
+	rest, ok := strings.CutPrefix(item, "user ")
+	name, _, _ := strings.Cut(rest, " ")
+	if !ok || name == "" {
+		return fmt.Errorf("%q isn't an account", item)
+	}
+	data, err := sys.ReadFile("/etc/passwd")
+	if err != nil {
+		return err
+	}
+	u, ok := parsePasswd(string(data))[name]
+	if !ok {
+		return fmt.Errorf("no account %s", name)
+	}
+	_, err = runOK(ctx, sys, argv("usermod", "--comment", unmarked(u.Comment), name))
 	return err
 }
 
@@ -1072,13 +1107,25 @@ func (r DisownedTailscale) Prune(ctx context.Context, sys Sys, item string) erro
 	value, ok := tailscaleDefaults[name]
 	if !ok {
 		return fmt.Errorf(
-			"sensible doesn't know the default for --%s; reset it with `tailscale set`, then ignore it here",
+			"sensible doesn't know the default for --%s; reset it with `tailscale set`, then forget it here",
 			name,
 		)
 	}
 	_, err := runOK(ctx, sys, argv("tailscale", "set", "--"+name+"="+value))
 	if err != nil && !errors.Is(err, exec.ErrNotFound) {
 		return err
+	}
+	return sys.RemoveAll(recordPath(TailscaleRecords, name))
+}
+
+func (r DisownedTailscale) Recorded(context.Context, Sys, string) (bool, error) {
+	return true, nil
+}
+
+func (r DisownedTailscale) Forget(_ context.Context, sys Sys, item string) error {
+	name, ok := strings.CutPrefix(item, "tailscale setting ")
+	if !ok || name == "" {
+		return fmt.Errorf("%q isn't a tailscale setting", item)
 	}
 	return sys.RemoveAll(recordPath(TailscaleRecords, name))
 }

@@ -614,6 +614,7 @@ func TestUsers_PruneDeletesAccount(t *testing.T) {
 			},
 			"users",
 			"user carol",
+			false,
 		),
 	)
 
@@ -636,10 +637,23 @@ func TestUsers_PruneDeletesOwnedHome(t *testing.T) {
 		},
 		"users",
 		"user carol and /home/carol",
+		false,
 	)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"userdel --remove carol"}, sys.ran)
+}
+
+func TestUsers_ForgetUnmarksAccount(t *testing.T) {
+	sys := newTestSys(t)
+	sys.write("/etc/passwd", "carol:x:1000:1000:Carol,,,,managed by sensible:/home/carol:/bin/sh\n")
+	sys.on("usermod *", "", 0)
+	e := &engine{sys: sys, log: io.Discard}
+
+	err := e.remove(context.Background(), ResourceList{Users{}}, "users", "user carol", true)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"usermod --comment Carol carol"}, sys.ran)
 }
 
 func TestUsers_PruneKeepsDeclaredAccounts(t *testing.T) {
@@ -655,6 +669,7 @@ func TestUsers_PruneKeepsDeclaredAccounts(t *testing.T) {
 		},
 		"users",
 		"user carol",
+		false,
 	)
 
 	require.Error(t, err)

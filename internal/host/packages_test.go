@@ -694,10 +694,35 @@ func TestDisownedPackages(t *testing.T) {
 	assert.True(t, sys.exists(packageRecordPath("vim")))
 	assert.Empty(t, removed)
 
+	recorded, err := r.Recorded(ctx, sys, "package vim")
+	require.NoError(t, err)
+	assert.False(t, recorded, "installed explicitly, so it'd still be listed once forgotten")
+
 	require.NoError(t, r.Prune(ctx, sys, "package vim"))
 	assert.Equal(t, []string{"vim"}, removed)
 	assert.False(t, sys.exists(packageRecordPath("vim")))
 	assert.True(t, sys.exists(packageRecordPath("zsh")))
+}
+
+func TestDisownedPackages_ForgetsADependency(t *testing.T) {
+	sys := newArchSys(t)
+	sys.write("/var/lib/pacman/local/ncurses-6.5-1/desc", "%NAME%\nncurses\n\n%REASON%\n1\n\n")
+	sys.write(packageRecordPath("ncurses"), "")
+	st := newRunState()
+	st.declare(Package{Name: "vim"})
+	st.declare(Package{Name: "zsh"})
+	ctx := withRunState(context.Background(), st)
+	r := DisownedPackages{}
+
+	recorded, err := r.Recorded(ctx, sys, "package ncurses")
+	require.NoError(t, err)
+	assert.True(t, recorded)
+	require.NoError(t, r.Forget(ctx, sys, "package ncurses"))
+
+	assert.False(t, sys.exists(packageRecordPath("ncurses")))
+	got, err := r.Leftovers(ctx, sys)
+	require.NoError(t, err)
+	assert.Empty(t, got)
 }
 
 func TestDisownedPackages_NothingLeftOver(t *testing.T) {

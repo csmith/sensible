@@ -135,7 +135,8 @@ oidc_apis:
 
 A client or API that's already in the provider is taken over, and the host's
 state file records that sensible manages it. Once nothing declares one, prune
-offers to delete it. To move an API to another host, apply both hosts together.
+offers to delete it, or to forget it, leaving it in the provider. To move an
+API to another host, apply both hosts together.
 
 Like DNS, OIDC changes are shown with the plan and applied after the hosts,
 only if every host in the run could be planned.

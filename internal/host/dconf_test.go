@@ -181,3 +181,20 @@ func TestDisownedDconf_PruneForgetsMissingUser(t *testing.T) {
 	assert.False(t, sys.exists(record))
 	assert.Empty(t, sys.ran)
 }
+
+func TestDisownedDconf_ForgetLeavesTheKey(t *testing.T) {
+	sys := newTestSys(t)
+	db := map[string]string{colorScheme: "'prefer-dark'"}
+	fakeDconf(t, sys, db, false)
+	record := DconfRecord("alice", colorScheme).Path
+	sys.write(record, "")
+	ctx := withRunState(context.Background(), newRunState())
+
+	require.NoError(t, DisownedDconf{}.Forget(ctx, sys, "dconf key alice:"+colorScheme))
+
+	assert.False(t, sys.exists(record))
+	assert.Equal(t, map[string]string{colorScheme: "'prefer-dark'"}, db)
+	leftovers, err := DisownedDconf{}.Leftovers(ctx, sys)
+	require.NoError(t, err)
+	assert.Empty(t, leftovers)
+}

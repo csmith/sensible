@@ -134,7 +134,7 @@ func (s *session) handle(ctx context.Context, msg any) error {
 		return s.conn.Send(Done{Failed: failed})
 	case Remove:
 		res := Removed{ID: msg.ID, Item: msg.Item}
-		if err := s.engine.remove(ctx, s.resources, msg.ID, msg.Item); err != nil {
+		if err := s.engine.remove(ctx, s.resources, msg.ID, msg.Item, msg.Forget); err != nil {
 			res.Error = err.Error()
 		}
 		return s.conn.Send(res)

@@ -998,16 +998,21 @@ func (h *hostRun) findUnusedOIDCClients(
 					if err := p.Delete(ctx, id); err != nil {
 						return err
 					}
-					for _, o := range hosts {
-						if err := o.oidc.drop(id); err != nil {
-							return err
-						}
-					}
-					return nil
+					return dropClient(hosts, id)
 				},
+				forget: func() error { return dropClient(hosts, id) },
 			},
 		)
 	}
+}
+
+func dropClient(hosts []*hostRun, id string) error {
+	for _, o := range hosts {
+		if err := o.oidc.drop(id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // unusedClientHosts are the hosts sensible manages the client for, which

@@ -91,6 +91,18 @@ func (r DisownedDconf) Leftovers(ctx context.Context, sys Sys) ([]string, error)
 	return extra, nil
 }
 
+func (r DisownedDconf) Recorded(context.Context, Sys, string) (bool, error) {
+	return true, nil
+}
+
+func (r DisownedDconf) Forget(_ context.Context, sys Sys, item string) error {
+	key, ok := strings.CutPrefix(item, dconfItem)
+	if !ok || key == "" {
+		return fmt.Errorf("%q isn't one of these leftovers", item)
+	}
+	return sys.RemoveAll(recordPath(DconfRecords, key))
+}
+
 // Prune resets the key, so its default applies again, and forgets it. A user
 // who no longer exists has nothing to reset.
 func (r DisownedDconf) Prune(ctx context.Context, sys Sys, item string) error {

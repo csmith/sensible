@@ -255,6 +255,9 @@ func (e *engine) leftovers(ctx context.Context, list ResourceList, send func(Lef
 		}
 		items, err := p.Leftovers(ctx, e.sys)
 		res := Leftovers{ID: r.ID(), Items: st.unignored(r.ID(), items)}
+		if err == nil {
+			res.Forgettable, err = forgettable(ctx, e.sys, p, res.Items)
+		}
 		if err != nil {
 			res.Error, failed = err.Error(), true
 		}
@@ -268,20 +271,58 @@ func (e *engine) leftovers(ctx context.Context, list ResourceList, send func(Lef
 	return failed, nil
 }
 
-// remove prunes one of the leftovers of the Pruner with the given ID, as
-// long as it still lists the item.
-func (e *engine) remove(ctx context.Context, list ResourceList, id, item string) error {
+func forgettable(ctx context.Context, sys Sys, p Pruner, items []string) ([]string, error) {
+	f, ok := p.(Forgetter)
+	if !ok {
+		return nil, nil
+	}
+	var recorded []string
+	for _, item := range items {
+		ok, err := f.Recorded(ctx, sys, item)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			recorded = append(recorded, item)
+		}
+	}
+	return recorded, nil
+}
+
+// remove prunes one of the leftovers of the Pruner with the given ID, or
+// forgets it, as long as it still lists the item.
+func (e *engine) remove(ctx context.Context, list ResourceList, id, item string, forget bool) error {
 	ctx, p, err := e.listed(ctx, list, id, item)
 	if err != nil {
 		return err
 	}
-	err = p.Prune(ctx, e.sys, item)
-	res := "removed"
+	verb, res := "prune", "removed"
+	if forget {
+		verb, res = "forget", "forgotten"
+		err = forgetOne(ctx, e.sys, p, item)
+	} else {
+		err = p.Prune(ctx, e.sys, item)
+	}
 	if err != nil {
 		res = "failed: " + err.Error()
 	}
-	_, _ = fmt.Fprintf(e.log, "prune %s %s: %s\n", id, item, res)
+	_, _ = fmt.Fprintf(e.log, "%s %s %s: %s\n", verb, id, item, res)
 	return err
+}
+
+func forgetOne(ctx context.Context, sys Sys, p Pruner, item string) error {
+	f, ok := p.(Forgetter)
+	if !ok {
+		return fmt.Errorf("%s can't be forgotten", item)
+	}
+	recorded, err := f.Recorded(ctx, sys, item)
+	if err != nil {
+		return err
+	}
+	if !recorded {
+		return fmt.Errorf("%s can't be forgotten", item)
+	}
+	return f.Forget(ctx, sys, item)
 }
 
 // preview shows what's at one of the leftovers of the Pruner with the given

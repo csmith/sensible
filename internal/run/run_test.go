@@ -50,6 +50,8 @@ type fakeAgent struct {
 	gate func(msg string)
 	// leftovers are reported for Prune, by resource ID.
 	leftovers map[string][]string
+	// forgettable are the leftovers reported as forgettable, by resource ID.
+	forgettable map[string][]string
 	// removeFailure, if set, fails removing this item.
 	removeFailure string
 	// listFailure, if set, fails listing the leftovers of the resource with
@@ -63,11 +65,12 @@ type fakeAgent struct {
 	// changed them to.
 	remote map[string]string
 
-	mu       sync.Mutex
-	received []string
-	upgrades [][]byte
-	checks   []host.ResourceList
-	removed  []string
+	mu        sync.Mutex
+	received  []string
+	upgrades  [][]byte
+	checks    []host.ResourceList
+	removed   []string
+	forgotten []string
 	// ignored is what the last Check said to ignore.
 	ignored map[string][]string
 }
@@ -125,24 +128,9 @@ func (f *fakeAgent) serve(r io.ReadCloser, w io.WriteCloser) {
 		case host.Apply:
 			f.apply(conn, resources, checked)
 		case host.Prune:
-			for _, res := range resources {
-				if res.ID() == f.listFailure {
-					_ = conn.Send(host.Leftovers{ID: res.ID(), Error: "denied"})
-				} else if items := f.leftovers[res.ID()]; len(items) > 0 {
-					_ = conn.Send(host.Leftovers{ID: res.ID(), Items: items})
-				}
-			}
-			_ = conn.Send(host.Done{})
+			f.prune(conn, resources)
 		case host.Remove:
-			r := host.Removed{ID: m.ID, Item: m.Item}
-			if m.Item == f.removeFailure {
-				r.Error = "busy"
-			} else {
-				f.mu.Lock()
-				f.removed = append(f.removed, m.Item)
-				f.mu.Unlock()
-			}
-			_ = conn.Send(r)
+			_ = conn.Send(f.remove(m))
 		case host.Preview:
 			p, ok := f.previews[m.Item]
 			if !ok {
@@ -154,6 +142,33 @@ func (f *fakeAgent) serve(r io.ReadCloser, w io.WriteCloser) {
 			return
 		}
 	}
+}
+
+func (f *fakeAgent) prune(conn *host.Conn, resources host.ResourceList) {
+	for _, res := range resources {
+		if res.ID() == f.listFailure {
+			_ = conn.Send(host.Leftovers{ID: res.ID(), Error: "denied"})
+		} else if items := f.leftovers[res.ID()]; len(items) > 0 {
+			_ = conn.Send(host.Leftovers{ID: res.ID(), Items: items, Forgettable: f.forgettable[res.ID()]})
+		}
+	}
+	_ = conn.Send(host.Done{})
+}
+
+func (f *fakeAgent) remove(m host.Remove) host.Removed {
+	r := host.Removed{ID: m.ID, Item: m.Item}
+	if m.Item == f.removeFailure {
+		r.Error = "busy"
+		return r
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if m.Forget {
+		f.forgotten = append(f.forgotten, m.Item)
+	} else {
+		f.removed = append(f.removed, m.Item)
+	}
+	return r
 }
 
 func (f *fakeAgent) check(conn *host.Conn, resources host.ResourceList) []host.Checked {

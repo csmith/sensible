@@ -57,8 +57,9 @@ files:
     restart: [systemd-resolved.service]
 ```
 
-Once nothing declares a file, prune offers to remove it, unless it's been
-changed since it was written.
+Once nothing declares a file, prune offers to remove it, or to forget it to
+keep it, unless it's been changed since it was written, in which case
+sensible forgets it by itself.
 
 ### Changes made on the host
 
@@ -224,4 +225,4 @@ leftovers:
     packages: [tool-git]
 ```
 
-For a leftover on one host, answer `i` when prune asks about it instead.
+For a leftover on one host, answer `i` or `f` when prune asks about it instead.

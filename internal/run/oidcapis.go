@@ -401,6 +401,7 @@ func (h *hostRun) findUnusedOIDCAPIs(ctx context.Context, open func() (oidcProvi
 					}
 					return h.oidc.dropAPI(identifier)
 				},
+				forget: func() error { return h.oidc.dropAPI(identifier) },
 			},
 		)
 	}

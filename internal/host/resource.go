@@ -45,6 +45,16 @@ type Pruner interface {
 	Prune(ctx context.Context, sys Sys, item string) error
 }
 
+// Forgetter is implemented by Pruners that know of some leftovers only by
+// their own record of having put them there. Forgetting one drops that
+// record, so it's left as it is and no longer listed.
+type Forgetter interface {
+	// Recorded reports whether item, one Leftovers listed, would no longer
+	// be listed once forgotten. It must not change anything.
+	Recorded(ctx context.Context, sys Sys, item string) (bool, error)
+	Forget(ctx context.Context, sys Sys, item string) error
+}
+
 // leftoverWarning is the Change for the Check of the Pruner with the given
 // ID, warning about its leftovers that aren't ignored without changing them.
 func leftoverWarning(ctx context.Context, id string, leftovers []string, why string) Change {

@@ -1272,6 +1272,32 @@ func (r DisownedPackages) Leftovers(ctx context.Context, sys Sys) ([]string, err
 	return extra, nil
 }
 
+// Recorded reports whether the package is listed only for its record, and
+// not also as installed by hand.
+func (r DisownedPackages) Recorded(ctx context.Context, sys Sys, item string) (bool, error) {
+	name, ok := strings.CutPrefix(item, "package ")
+	if !ok || name == "" {
+		return false, nil
+	}
+	_, err := sys.Lstat(packageRecordPath(name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	manual, err := manualPackages(ctx, sys)
+	return err == nil && !slices.Contains(manual, name), err
+}
+
+func (r DisownedPackages) Forget(_ context.Context, sys Sys, item string) error {
+	name, ok := strings.CutPrefix(item, "package ")
+	if !ok || name == "" {
+		return fmt.Errorf("%q isn't a package", item)
+	}
+	return forgetPackage(sys, name)
+}
+
 // manualPackages lists the installed packages that nothing earlier in the
 // run declares, that were installed explicitly rather than as a dependency,
 // and that no installed package depends on: those `pacman -Qqet` lists, or
