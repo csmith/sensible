@@ -23,7 +23,7 @@ const usage = `Usage: sensible [flags] <command> [args]
 
 Commands:
   bootstrap <host> [--user account | --bootstrap-key] [--rotate] [--host-key SHA256:...]
-  bootstrap-binary -o <file> [--arch amd64|arm64]
+  bootstrap-binary -o <file> [--arch amd64|arm64] [--new-key]
   apply [hosts...] [--yes] [--update-packages]
   prune [hosts...]
   facts [hosts...]
@@ -81,7 +81,7 @@ func command(ctx context.Context, name string, args []string) error {
 	user, rotate, yes, hostKey, raw := new(string), new(bool), new(bool), new(string), new(bool)
 	updatePackages := new(bool)
 	facts, asJSON := new(string), new(bool)
-	bootstrapKey, output, arch := new(bool), new(string), new(string)
+	bootstrapKey, output, arch, newKey := new(bool), new(string), new(string), new(bool)
 	switch name {
 	case "bootstrap":
 		user = fs.String("user", "", "Account to set a remote host up through: root, or one with sudo")
@@ -95,6 +95,7 @@ func command(ctx context.Context, name string, args []string) error {
 	case "bootstrap-binary":
 		output = fs.String("o", "", "Write the binary to this `file`")
 		arch = fs.String("arch", "amd64", "Architecture to build for: amd64 or arm64")
+		newKey = fs.Bool("new-key", false, "Replace the bootstrap key, so binaries built before stop working")
 	case "apply":
 		yes = fs.Bool("yes", false, "Apply without asking")
 		updatePackages = fs.Bool("update-packages", false, "Bring each host's packages up to date first")
@@ -125,7 +126,14 @@ func command(ctx context.Context, name string, args []string) error {
 			},
 		)
 	case name == "bootstrap-binary" && len(args) == 0 && *output != "":
-		return run.BootstrapBinary(ctx, run.BootstrapBinaryOptions{ConfigDir: *configDir, Output: *output, Arch: *arch})
+		return run.BootstrapBinary(ctx,
+			run.BootstrapBinaryOptions{
+				ConfigDir: *configDir,
+				Output:    *output,
+				Arch:      *arch,
+				NewKey:    *newKey,
+			},
+		)
 	case name == "apply":
 		return run.Run(ctx,
 			run.Options{

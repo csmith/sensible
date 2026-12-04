@@ -88,7 +88,8 @@ system account, installs the agent at `/usr/local/libexec/sensible-agent`,
 and writes the sshd and sudoers configuration that lets the account run it,
 and nothing else. It then connects the normal way to prove that works, and
 saves the account's key and sudo password, encrypted, in
-`hosts.d/<host>.state.yml`.
+`hosts.d/<host>.state.yml`. The key is ECDSA P-384, rather than one on a
+256-bit curve such as Ed25519.
 
 A host with no `host_keys` yet is asked about the key it presents, for
 checking against the provider's console. `--host-key` gives the expected
@@ -99,7 +100,9 @@ state file, and every later connection must match it.
 the host's existing access: it authorizes the new key alongside the old one,
 sets the new password, connects with them, saves them, and only then drops
 the old key. A host whose access has broken can be bootstrapped again with
-`--user --rotate`, as the setup is repeatable.
+`--user --rotate`, as the setup is repeatable. Keys saved by older versions,
+which were Ed25519, keep working until they're rotated; `--rotate` moves a
+host to a P-384 key.
 
 New credentials are saved as `pending_ssh_key` and `pending_sudo_password`
 before the host is given them, so a bootstrap that stops part way doesn't
@@ -122,9 +125,15 @@ sensible bootstrap-binary -o /mnt/usb/sensible-bootstrap-arm64 --arch arm64
 ```
 
 The binary is the agent with the public half of the repo's bootstrap key
-embedded. The first build makes the key, and saves it, encrypted, in
-`bootstrap.state.yml`. Nothing in the binary is specific to a host, so build it
-once and use it for every machine; building it again gives the same file.
+embedded. The first build makes the key, a P-384 one, and saves it,
+encrypted, in `bootstrap.state.yml`. Nothing in the binary is specific to a
+host, so build it once and use it for every machine; building it again gives
+the same file.
+
+`--new-key` replaces the bootstrap key, such as an Ed25519 one made by an
+older version. Binaries built before then, and machines they've set up but
+that haven't been bootstrapped yet, no longer work with the controller:
+rebuild the binaries, and run the new one on such machines again.
 
 After installing the OS, run the binary as root on the new machine. It sets
 the machine up as bootstrap does, installing and starting sshd if it's

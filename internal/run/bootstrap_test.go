@@ -264,6 +264,7 @@ func TestNewCredentials(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, creds.signer.PublicKey().Marshal(), signer.PublicKey().Marshal())
 	assert.Equal(t, authorizedKey(signer.PublicKey(), "acidburn"), creds.authorizedKey)
+	assert.Equal(t, ssh.KeyAlgoECDSA384, signer.PublicKey().Type())
 	assert.NotEmpty(t, creds.password)
 
 	other, err := newCredentials("acidburn")

@@ -111,7 +111,7 @@ _sensible() {
             fi
             ;;
         bootstrap-binary)
-            [[ $cur == -* ]] && COMPREPLY=($(compgen -W '-o --arch' -- "$cur"))
+            [[ $cur == -* ]] && COMPREPLY=($(compgen -W '-o --arch --new-key' -- "$cur"))
             ;;
         apply | prune | facts | render)
             if [[ $cur == -* ]]; then

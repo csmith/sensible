@@ -62,7 +62,8 @@ _sensible() {
         bootstrap-binary)
           _arguments \
             '-o[file to write the binary to]:file:_files' \
-            '--arch=[architecture to build for]:arch:(amd64 arm64)' && ret=0
+            '--arch=[architecture to build for]:arch:(amd64 arm64)' \
+            '--new-key[replace the bootstrap key]' && ret=0
           ;;
         apply)
           _arguments \

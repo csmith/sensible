@@ -170,7 +170,7 @@ func TestBootstrapBinary_makesTheKeyOnceAndEmbedsItsPublicHalf(t *testing.T) {
 	builds := newFakeBuilds(t)
 	writeAgent := func(path string) {
 		t.Helper()
-		require.NoError(t, writeBootstrapBinary(t.Context(), mustOpen(t, dir, source), builds, "amd64", path))
+		require.NoError(t, writeBootstrapBinary(t.Context(), mustOpen(t, dir, source), builds, "amd64", path, false))
 	}
 	first, second := filepath.Join(dir, "first"), filepath.Join(dir, "second")
 	writeAgent(first)
@@ -190,6 +190,27 @@ func TestBootstrapBinary_makesTheKeyOnceAndEmbedsItsPublicHalf(t *testing.T) {
 	revealed, err := revealBootstrapKey(saved)
 	require.NoError(t, err)
 	assert.Equal(t, revealed.authorizedKey, key)
+}
+
+func TestBootstrapBinary_newKeyReplacesTheSavedKey(t *testing.T) {
+	_, dir, source := testRepo(t)
+	builds := newFakeBuilds(t)
+	path := filepath.Join(dir, "binary")
+	require.NoError(t, writeBootstrapBinary(t.Context(), mustOpen(t, dir, source), builds, "amd64", path, false))
+	old := mustOpen(t, dir, source).BootstrapKey()
+
+	require.NoError(t, writeBootstrapBinary(t.Context(), mustOpen(t, dir, source), builds, "amd64", path, true))
+
+	saved := mustOpen(t, dir, source).BootstrapKey()
+	assert.NotEqual(t, old.PublicKey, saved.PublicKey)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	_, key, ok := splitBootstrapBinary(data)
+	require.True(t, ok)
+	assert.Equal(t, saved.PublicKey, key)
+	revealed, err := revealBootstrapKey(saved)
+	require.NoError(t, err)
+	assert.Equal(t, ssh.KeyAlgoECDSA384, revealed.signer.PublicKey().Type())
 }
 
 func mustOpen(t *testing.T, dir string, source config.IdentitySource) *config.Repo {

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Stronger SSH keys
+
+- Bootstrap makes ECDSA P-384 keys instead of Ed25519; `--rotate` moves a
+  host over, and `bootstrap-binary --new-key` replaces the bootstrap key
+
+### Other changes
+
 - `xfconf` settings can set arrays, by giving a list as the `value`
 - Add `dconf`, to set single dconf keys for a user, such as GNOME settings
 - Add `sensible secret rekey`, to re-encrypt every secret to new recipients

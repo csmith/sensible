@@ -27,6 +27,9 @@ type BootstrapBinaryOptions struct {
 	Output    string
 	// Arch is the GOARCH to build for.
 	Arch string
+	// NewKey replaces the repo's bootstrap key, so binaries built before
+	// stop working.
+	NewKey bool
 }
 
 // BootstrapBinary writes an agent with the repo's bootstrap key embedded,
@@ -41,7 +44,7 @@ func BootstrapBinary(ctx context.Context, opts BootstrapBinaryOptions) error {
 	if err != nil {
 		return err
 	}
-	if err := writeBootstrapBinary(ctx, repo, NewEmbeddedBuilds(), opts.Arch, opts.Output); err != nil {
+	if err := writeBootstrapBinary(ctx, repo, NewEmbeddedBuilds(), opts.Arch, opts.Output, opts.NewKey); err != nil {
 		return err
 	}
 	_, _ = fmt.Printf(
@@ -51,9 +54,15 @@ func BootstrapBinary(ctx context.Context, opts BootstrapBinaryOptions) error {
 	return nil
 }
 
-func writeBootstrapBinary(ctx context.Context, repo *config.Repo, builds Builds, arch, path string) error {
+func writeBootstrapBinary(
+	ctx context.Context,
+	repo *config.Repo,
+	builds Builds,
+	arch, path string,
+	replaceKey bool,
+) error {
 	key := repo.BootstrapKey()
-	if key.PublicKey == "" {
+	if replacing := key.PublicKey != ""; !replacing || replaceKey {
 		creds, err := newKey(bootstrapKeyName)
 		if err != nil {
 			return err
@@ -62,7 +71,11 @@ func writeBootstrapBinary(ctx context.Context, repo *config.Repo, builds Builds,
 			return err
 		}
 		key = repo.BootstrapKey()
-		_, _ = fmt.Printf("Made a bootstrap key: %s\n", key.PublicKey)
+		if replacing {
+			_, _ = fmt.Printf("Replaced the bootstrap key; binaries built before no longer work: %s\n", key.PublicKey)
+		} else {
+			_, _ = fmt.Printf("Made a bootstrap key: %s\n", key.PublicKey)
+		}
 	}
 	build, err := builds.Build(ctx, arch)
 	if err != nil {

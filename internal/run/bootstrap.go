@@ -3,7 +3,8 @@ package run
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	_ "embed"
 	"encoding/pem"
@@ -279,9 +280,10 @@ func newCredentials(name string) (credentials, error) {
 	return creds, err
 }
 
-// newKey is credentials with no password.
+// newKey is credentials with no password. The key is P-384, as 256-bit
+// curves, Ed25519 included, are being moved away from.
 func newKey(name string) (credentials, error) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return credentials{}, err
 	}
