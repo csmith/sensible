@@ -25,6 +25,7 @@ import (
 // sudo command, and takes on the credential changes the agent applies.
 type sshServer struct {
 	addr     string
+	cfg      *ssh.ServerConfig
 	hostKey  ssh.Signer
 	agent    *fakeAgent
 	commands chan string
@@ -57,6 +58,7 @@ func newSSHServer(t *testing.T, client ssh.PublicKey, password string, agent *fa
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = l.Close() })
 	s.addr = l.Addr().String()
+	s.cfg = cfg
 	s.hostKey = hostKey
 	s.password = password
 	s.agent = agent
@@ -116,6 +118,17 @@ func (s *sshServer) runAgent(ch ssh.Channel) {
 		_ = w.Close()
 	}()
 	s.agent.serve(r, nopCloser{ch})
+}
+
+// addHostKey serves another host key, which must be done before any
+// connection. The agent reports the server's keys in its facts.
+func (s *sshServer) addHostKey(t *testing.T, key ssh.Signer) {
+	t.Helper()
+	s.cfg.AddHostKey(key)
+	if len(s.agent.facts.HostKeys) == 0 {
+		s.agent.facts.HostKeys = []string{authorizedKey(s.hostKey.PublicKey(), "host")}
+	}
+	s.agent.facts.HostKeys = append(s.agent.facts.HostKeys, authorizedKey(key.PublicKey(), "host"))
 }
 
 func (s *sshServer) accepts(key ssh.PublicKey) bool {

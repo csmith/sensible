@@ -1641,6 +1641,36 @@ func (r *Repo) AddHostKey(name string, key ssh.PublicKey) error {
 	return nil
 }
 
+// ReplaceHostKeys makes key the only one in the host's host_keys in its state
+// file. Keys another file in hosts.d sets are reported, as they're still
+// accepted.
+func (r *Repo) ReplaceHostKeys(name string, key ssh.PublicKey) error {
+	if err := r.checkHost(name); err != nil {
+		return err
+	}
+	pinned := []HostKey{
+		{PublicKey: key},
+	}
+	if err := r.updateState(name, func(s *hostState) { s.HostKeys = pinned }); err != nil {
+		return err
+	}
+	var others []string
+	for _, k := range r.inventory.Hosts[name].HostKeys {
+		if !bytes.Equal(k.Marshal(), key.Marshal()) {
+			others = append(others, "\n  "+k.String())
+		}
+	}
+	if len(others) > 0 {
+		return fmt.Errorf(
+			"another file in %s sets %s's host_keys, which are still accepted; remove them by hand:%s",
+			r.path("hosts.d"),
+			name,
+			strings.Join(others, ""),
+		)
+	}
+	return nil
+}
+
 // BootstrapKey is the key bootstrap binaries authorize on the hosts they set
 // up, until bootstrap replaces it with the host's own.
 type BootstrapKey struct {

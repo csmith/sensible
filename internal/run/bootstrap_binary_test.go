@@ -34,7 +34,7 @@ func TestBootstrapBinary_otherFilesHaveNoKey(t *testing.T) {
 	}
 }
 
-func TestReadHostKeys_putsEd25519FirstAndSkipsUnknownTypes(t *testing.T) {
+func TestReadHostKeys_putsShortRSALastAndSkipsUnknownTypes(t *testing.T) {
 	dir := t.TempDir()
 	rsa := "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQDBVBcJ6YKlL4KJ/z2+XlOm1bW9ppLSqrPSzlX/rbqTyIaGfwVm+LmLgU8XYZdvsqZsL" +
 		"v+nFdTEdC2dn+gc6/8ro9oovIqm8xzc4zjkTNjEhgWE3/B4RdBR1BnaCb6ka3PbdVe5JeKjdOuVKydr2iUeSgN3V9/C2QvhSjMsNxh0yw== test\n"

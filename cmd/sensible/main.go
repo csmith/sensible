@@ -26,6 +26,7 @@ Commands:
   bootstrap-binary -o <file> [--arch amd64|arm64] [--new-key]
   apply [hosts...] [--yes] [--update-packages]
   prune [hosts...]
+  repin [hosts...]
   facts [hosts...]
   render [hosts...] [--facts file] [--json]
   secret encrypt [--raw]
@@ -146,6 +147,8 @@ func command(ctx context.Context, name string, args []string) error {
 		)
 	case name == "prune":
 		return run.Prune(ctx, run.PruneOptions{ConfigDir: *configDir, Hosts: args})
+	case name == "repin":
+		return run.Repin(ctx, *configDir, args, os.Stdout)
 	case name == "facts":
 		return run.Facts(ctx, *configDir, args, os.Stdout)
 	case name == "render":

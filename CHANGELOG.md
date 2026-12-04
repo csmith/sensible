@@ -6,6 +6,8 @@
 
 - Bootstrap makes ECDSA P-384 keys instead of Ed25519; `--rotate` moves a
   host over, and `bootstrap-binary --new-key` replaces the bootstrap key
+- New hosts are pinned to a host key off 256-bit curves where they have one,
+  and `sensible repin` moves existing hosts to one
 
 ### Other changes
 

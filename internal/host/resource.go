@@ -99,6 +99,9 @@ type Facts struct {
 	Arch        string `json:"arch"`
 	DefaultIPv4 string `json:"default_ipv4"`
 	DefaultIPv6 string `json:"default_ipv6"`
+	// HostKeys are sshd's public host keys, as in /etc/ssh, for moving the
+	// host's pin to a stronger one.
+	HostKeys []string `json:"host_keys,omitempty"`
 }
 
 type PasswdUser struct {

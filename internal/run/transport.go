@@ -3,10 +3,12 @@ package run
 import (
 	"bytes"
 	"context"
+	"crypto/rsa"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -136,15 +138,61 @@ func hostKeyAlgorithms(known []config.HostKey) []string {
 	return algos
 }
 
-// preferredHostKeyAlgorithms puts ed25519 first for hosts with no known keys
-// yet, so the key shown for confirmation is the one consoles usually list.
+// preferredHostKeyAlgorithms is the order a host's keys are pinned in when
+// it has none yet: keys off 256-bit curves first, which Ed25519 and P-256
+// are on.
 var preferredHostKeyAlgorithms = []string{
-	ssh.KeyAlgoED25519,
-	ssh.KeyAlgoECDSA256,
 	ssh.KeyAlgoECDSA384,
 	ssh.KeyAlgoECDSA521,
 	ssh.KeyAlgoRSASHA512,
 	ssh.KeyAlgoRSASHA256,
+	ssh.KeyAlgoED25519,
+	ssh.KeyAlgoECDSA256,
+}
+
+// minRSABits is the smallest RSA host key that's preferred to Ed25519.
+const minRSABits = 3072
+
+// hostKeyRank orders keys by preference, lowest first. RSA keys shorter
+// than minRSABits come last.
+func hostKeyRank(key ssh.PublicKey) int {
+	if key.Type() == ssh.KeyAlgoRSA {
+		if !strongRSA(key) {
+			return len(preferredHostKeyAlgorithms) + 1
+		}
+		return slices.Index(preferredHostKeyAlgorithms, ssh.KeyAlgoRSASHA512)
+	}
+	if i := slices.Index(preferredHostKeyAlgorithms, key.Type()); i >= 0 {
+		return i
+	}
+	return len(preferredHostKeyAlgorithms)
+}
+
+// strongHostKey reports whether key is off a 256-bit curve and, if RSA, at
+// least minRSABits long.
+func strongHostKey(key ssh.PublicKey) bool {
+	switch key.Type() {
+	case ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521:
+		return true
+	case ssh.KeyAlgoRSA:
+		return strongRSA(key)
+	default:
+		return false
+	}
+}
+
+func strongRSA(key ssh.PublicKey) bool {
+	c, ok := key.(ssh.CryptoPublicKey)
+	if !ok {
+		return false
+	}
+	pub, ok := c.CryptoPublicKey().(*rsa.PublicKey)
+	return ok && pub.N.BitLen() >= minRSABits
+}
+
+// sortHostKeys sorts keys by hostKeyRank, keeping the order of equals.
+func sortHostKeys(keys []ssh.PublicKey) {
+	slices.SortStableFunc(keys, func(a, b ssh.PublicKey) int { return hostKeyRank(a) - hostKeyRank(b) })
 }
 
 func keyAlgorithms(keyType string) []string {

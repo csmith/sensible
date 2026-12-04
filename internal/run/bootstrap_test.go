@@ -2,8 +2,11 @@ package run
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"errors"
 	"io"
 	"net"
@@ -11,6 +14,8 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -114,20 +119,24 @@ func TestBootstrapScript_locksThePasswordWithoutOne(t *testing.T) {
 }
 
 func TestReadLocalHostKey(t *testing.T) {
-	key := testKey(t)
-	path := filepath.Join(t.TempDir(), "host_key.pub")
-	require.NoError(t, os.WriteFile(path, ssh.MarshalAuthorizedKey(key), 0o600))
+	key := testSigner(t, ssh.KeyAlgoECDSA384).PublicKey()
+	dir := t.TempDir()
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(dir, "ssh_host_ed25519_key.pub"), ssh.MarshalAuthorizedKey(testKey(t)), 0o600),
+	)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ssh_host_ecdsa_key.pub"), ssh.MarshalAuthorizedKey(key), 0o600))
 
 	b := &bootstrapper{name: "newbox"}
-	require.NoError(t, b.readLocalHostKey(path))
+	require.NoError(t, b.readLocalHostKey(dir))
 	assert.Equal(t, key.Marshal(), b.newHostKey.Marshal())
 
 	b = &bootstrapper{name: "newbox", hostKeyFingerprint: ssh.FingerprintSHA256(key)}
-	require.NoError(t, b.readLocalHostKey(path))
+	require.NoError(t, b.readLocalHostKey(dir))
 	assert.Equal(t, key.Marshal(), b.newHostKey.Marshal())
 
 	b = &bootstrapper{name: "newbox", hostKeyFingerprint: ssh.FingerprintSHA256(testKey(t))}
-	require.ErrorContains(t, b.readLocalHostKey(path), ssh.FingerprintSHA256(key))
+	require.ErrorContains(t, b.readLocalHostKey(dir), ssh.FingerprintSHA256(key))
 	assert.Nil(t, b.newHostKey)
 }
 
@@ -150,6 +159,31 @@ func testKey(t *testing.T) ssh.PublicKey {
 	key, err := ssh.NewPublicKey(pub)
 	require.NoError(t, err)
 	return key
+}
+
+// testSigner makes a key of the given type: ssh-ed25519, ecdsa-sha2-nistp384,
+// or ssh-rsa followed by its length, such as ssh-rsa2048.
+func testSigner(t *testing.T, kind string) ssh.Signer {
+	t.Helper()
+	var key any
+	var err error
+	switch {
+	case kind == ssh.KeyAlgoED25519:
+		_, key, err = ed25519.GenerateKey(rand.Reader)
+	case kind == ssh.KeyAlgoECDSA384:
+		key, err = ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	case strings.HasPrefix(kind, ssh.KeyAlgoRSA):
+		var bits int
+		bits, err = strconv.Atoi(strings.TrimPrefix(kind, ssh.KeyAlgoRSA))
+		require.NoError(t, err)
+		key, err = rsa.GenerateKey(rand.Reader, bits)
+	default:
+		t.Fatalf("unknown key type %s", kind)
+	}
+	require.NoError(t, err)
+	signer, err := ssh.NewSignerFromKey(key)
+	require.NoError(t, err)
+	return signer
 }
 
 type hostKeyFixture struct {
@@ -571,4 +605,148 @@ func resourceList(files []host.File) host.ResourceList {
 		list = append(list, file)
 	}
 	return list
+}
+
+func TestHostKeyRank_prefersKeysOffA256BitCurve(t *testing.T) {
+	keys := []ssh.PublicKey{
+		testSigner(t, ssh.KeyAlgoRSA+"2048").PublicKey(),
+		testSigner(t, ssh.KeyAlgoED25519).PublicKey(),
+		testSigner(t, ssh.KeyAlgoRSA+"3072").PublicKey(),
+		testSigner(t, ssh.KeyAlgoECDSA384).PublicKey(),
+	}
+	want := []ssh.PublicKey{keys[3], keys[2], keys[1], keys[0]}
+
+	sortHostKeys(keys)
+
+	assert.Equal(t, want, keys)
+	assert.True(t, strongHostKey(keys[0]))
+	assert.True(t, strongHostKey(keys[1]))
+	assert.False(t, strongHostKey(keys[2]))
+	assert.False(t, strongHostKey(keys[3]))
+}
+
+func TestProbeHostKeyAlgorithms(t *testing.T) {
+	tests := []struct {
+		name  string
+		extra []string
+		want  string
+	}{
+		{
+			"prefers P-384 to Ed25519",
+			[]string{ssh.KeyAlgoECDSA384},
+			ssh.KeyAlgoECDSA384,
+		},
+		{
+			"prefers long RSA to Ed25519",
+			[]string{ssh.KeyAlgoRSA + "3072"},
+			ssh.KeyAlgoRSA,
+		},
+		{
+			"skips short RSA",
+			[]string{ssh.KeyAlgoRSA + "2048"},
+			ssh.KeyAlgoED25519,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(
+			tt.name,
+			func(t *testing.T) {
+				f := newSSHFixture(t, "hunter2", serverKey)
+				for _, kind := range tt.extra {
+					f.server.addHostKey(t, testSigner(t, kind))
+				}
+
+				algos, err := probeHostKeyAlgorithms(t.Context(), f.server.addr)
+				require.NoError(t, err)
+				key, err := presentedHostKey(t.Context(), f.server.addr, algos)
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, key.Type())
+			},
+		)
+	}
+}
+
+// repinFixture is acidburn, bootstrapped and pinned to its Ed25519 key.
+func newRepinFixture(t *testing.T) *rotateFixture {
+	t.Helper()
+	_, dir, source := testRepo(t)
+	f := &rotateFixture{ssh: newSSHFixture(t, "hunter2", serverKey), dir: dir, source: source}
+	writeFile(t, filepath.Join(dir, "hosts.d", "acidburn.yml"), "acidburn:\n  address: "+f.ssh.server.addr+"\n")
+	f.repo = f.reopen(t)
+	require.NoError(t, f.repo.WriteCredentials("acidburn", f.ssh.keyPEM, "hunter2", time.Now()))
+	require.NoError(t, f.repo.AddHostKey("acidburn", f.ssh.server.hostKey.PublicKey()))
+	return f
+}
+
+func (f *rotateFixture) hostKeys(t *testing.T) config.HostKeys {
+	t.Helper()
+	return f.reopen(t).Inventory().Hosts["acidburn"].HostKeys
+}
+
+func TestRepin_movesToTheStrongestKeyTheHostHas(t *testing.T) {
+	f := newRepinFixture(t)
+	stronger := testSigner(t, ssh.KeyAlgoECDSA384)
+	f.ssh.server.addHostKey(t, stronger)
+
+	result, err := repin(t.Context(), f.repo, f.ssh.builds, "acidburn")
+
+	require.NoError(t, err)
+	assert.Contains(t, result, ssh.FingerprintSHA256(stronger.PublicKey()))
+	assert.Equal(
+		t,
+		config.HostKeys{
+			{PublicKey: stronger.PublicKey()},
+		},
+		f.hostKeys(t),
+	)
+
+	result, err = repin(t.Context(), f.reopen(t), f.ssh.builds, "acidburn")
+	require.NoError(t, err)
+	assert.Contains(t, result, "already pinned")
+}
+
+func TestRepin_hostWithNoStrongerKeyStays(t *testing.T) {
+	f := newRepinFixture(t)
+	f.ssh.server.addHostKey(t, testSigner(t, ssh.KeyAlgoRSA+"2048"))
+
+	_, err := repin(t.Context(), f.repo, f.ssh.builds, "acidburn")
+
+	require.ErrorIs(t, err, errNoStrongHostKey)
+	assert.Equal(
+		t,
+		config.HostKeys{
+			{PublicKey: f.ssh.server.hostKey.PublicKey()},
+		},
+		f.hostKeys(t),
+	)
+}
+
+func TestRepin_keepsTheOldPinIfTheNewKeyDoesNotConnect(t *testing.T) {
+	f := newRepinFixture(t)
+	f.ssh.server.agent.facts.HostKeys = []string{
+		authorizedKey(testSigner(t, ssh.KeyAlgoECDSA384).PublicKey(), "host"),
+	}
+
+	_, err := repin(t.Context(), f.repo, f.ssh.builds, "acidburn")
+
+	require.ErrorContains(t, err, "host_keys are unchanged")
+	assert.Equal(
+		t,
+		config.HostKeys{
+			{PublicKey: f.ssh.server.hostKey.PublicKey()},
+		},
+		f.hostKeys(t),
+	)
+}
+
+func TestRepin_learnsKeysOnlyOverAConnectionCheckedAgainstThePin(t *testing.T) {
+	f := newRepinFixture(t)
+	f.ssh.server.addHostKey(t, testSigner(t, ssh.KeyAlgoECDSA384))
+	require.NoError(t, f.repo.ReplaceHostKeys("acidburn", testKey(t)))
+	pinned := f.hostKeys(t)
+
+	_, err := repin(t.Context(), f.reopen(t), f.ssh.builds, "acidburn")
+
+	require.ErrorContains(t, err, "isn't in its host_keys")
+	assert.Equal(t, pinned, f.hostKeys(t))
 }

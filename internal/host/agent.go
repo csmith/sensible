@@ -212,7 +212,28 @@ func gatherFacts(ctx context.Context, sys Sys) (Facts, error) {
 	facts.Arch = strings.TrimSpace(uname.Stdout)
 	facts.DefaultIPv4 = defaultSource(ctx, sys, "-4", "1.1.1.1")
 	facts.DefaultIPv6 = defaultSource(ctx, sys, "-6", "2606:4700:4700::1111")
+	facts.HostKeys = hostKeys(sys)
 	return facts, nil
+}
+
+// hostKeys returns the lines of sshd's public host key files. A host without
+// sshd, or whose files can't be read, has none.
+func hostKeys(sys Sys) []string {
+	paths, err := sys.Glob("/etc/ssh/ssh_host_*_key.pub")
+	if err != nil {
+		return nil
+	}
+	var keys []string
+	for _, p := range paths {
+		data, err := sys.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		if key := strings.TrimSpace(string(data)); key != "" {
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
 // defaultSource returns the address the host would send from to reach dest,

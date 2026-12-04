@@ -38,6 +38,7 @@ _sensible() {
     'bootstrap-binary:make a binary that sets up new machines'
     'apply:apply the configuration to hosts'
     'prune:remove what hosts have left over, such as old volumes'
+    'repin:pin hosts to their strongest host key'
     'facts:print facts gathered from hosts'
     'render:print what apply would make hosts have'
     'secret:encrypt, show or rekey secrets'
@@ -71,7 +72,7 @@ _sensible() {
             '--update-packages[bring packages up to date first]' \
             '*:host:_sensible_hosts' && ret=0
           ;;
-        facts|prune)
+        facts|prune|repin)
           _arguments '*:host:_sensible_hosts' && ret=0
           ;;
         render)

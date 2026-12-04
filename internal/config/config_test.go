@@ -1013,6 +1013,28 @@ func TestAddHostKey_addsToHandWrittenKeys(t *testing.T) {
 	assert.ElementsMatch(t, []string{k1.String(), k2.String()}, keys)
 }
 
+func TestReplaceHostKeys_leavesOnlyTheNewKey(t *testing.T) {
+	tr := newTestRepo(t, map[string]string{})
+	r := tr.open(t)
+	k1, k2, k3 := testHostKey(t), testHostKey(t), testHostKey(t)
+	require.NoError(t, r.AddHostKey("alpha", k1.PublicKey))
+	require.NoError(t, r.AddHostKey("alpha", k2.PublicKey))
+
+	require.NoError(t, r.ReplaceHostKeys("alpha", k3.PublicKey))
+
+	assert.Equal(t, HostKeys{k3}, tr.open(t).Inventory().Hosts["alpha"].HostKeys)
+}
+
+func TestReplaceHostKeys_reportsHandWrittenKeys(t *testing.T) {
+	k1, k2 := testHostKey(t), testHostKey(t)
+	tr := newTestRepo(t, map[string]string{"hosts.d/hosts.yml": "alpha:\n  host_keys: [" + k1.String() + "]\n"})
+
+	err := tr.open(t).ReplaceHostKeys("alpha", k2.PublicKey)
+
+	require.ErrorContains(t, err, k1.String())
+	assert.Len(t, tr.open(t).Inventory().Hosts["alpha"].HostKeys, 2)
+}
+
 func TestAddHostKey_unreadableStateFile(t *testing.T) {
 	key := testHostKey(t)
 	state := "alpha:\n  address: alpha.example.com\n"

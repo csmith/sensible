@@ -75,7 +75,7 @@ _sensible() {
         if [[ $cur == -* ]]; then
             COMPREPLY=($(compgen -W '--config --debug' -- "$cur"))
         else
-            COMPREPLY=($(compgen -W 'bootstrap bootstrap-binary apply prune facts render secret' -- "$cur"))
+            COMPREPLY=($(compgen -W 'bootstrap bootstrap-binary apply prune repin facts render secret' -- "$cur"))
         fi
         return
     fi
@@ -113,7 +113,7 @@ _sensible() {
         bootstrap-binary)
             [[ $cur == -* ]] && COMPREPLY=($(compgen -W '-o --arch --new-key' -- "$cur"))
             ;;
-        apply | prune | facts | render)
+        apply | prune | repin | facts | render)
             if [[ $cur == -* ]]; then
                 [[ $cmd == apply ]] && COMPREPLY=($(compgen -W '--yes --update-packages' -- "$cur"))
                 [[ $cmd == render ]] && COMPREPLY=($(compgen -W '--facts --json' -- "$cur"))

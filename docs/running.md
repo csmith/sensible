@@ -7,6 +7,7 @@ sensible apply web1                   # Show the changes for a host and apply th
 sensible apply                        # The same, for all hosts
 sensible apply web1 --update-packages # Update all its packages first
 sensible prune web1                   # Offer to remove what a host has left over
+sensible repin web1                   # Pin a host to its strongest host key
 sensible render web1                  # Show everything a host should have
 sensible facts web1                   # Show what the agent reports about a host
 ```
@@ -96,6 +97,12 @@ checking against the provider's console. `--host-key` gives the expected
 SHA256 fingerprint instead, for scripts. The accepted key is saved to the
 state file, and every later connection must match it.
 
+The key it asks for is the host's strongest: P-384 or P-521, then RSA of at
+least 3072 bits, ahead of Ed25519 and P-256, which are on 256-bit curves, and
+shorter RSA keys last. sshd's default keys include RSA 3072, so most hosts are
+pinned to that. The machine sensible runs on is pinned the same way, from the
+keys in `/etc/ssh`.
+
 `--rotate` replaces a host's credentials. Without `--user`, it works through
 the host's existing access: it authorizes the new key alongside the old one,
 sets the new password, connects with them, saves them, and only then drops
@@ -151,6 +158,16 @@ always does, then rotates to the host's own key and sudo password the way
 like any other, and the bootstrap key no longer gets in. A run that stops part
 way can be run again, as with `--rotate`; if it stopped after saving the new
 credentials, the next apply drops the bootstrap key.
+
+### Moving to a stronger host key
+
+Hosts pinned by older versions are usually pinned to their Ed25519 key.
+`sensible repin [hosts...]` moves the named hosts, or every host, to the
+strongest key they have. The agent reads the host's keys from `/etc/ssh` over
+a connection checked against the current pin, and the new key replaces the
+old only once a connection checked against it works. A host whose strongest
+key is still on a 256-bit curve is left as it is. Host keys written by hand in
+`hosts.d` are still accepted, so `repin` lists any to remove.
 
 ## Apply
 

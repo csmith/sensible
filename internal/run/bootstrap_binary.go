@@ -201,7 +201,7 @@ func SetUpForBootstrapKey(ctx context.Context, out io.Writer) error {
 		return fmt.Errorf("running setup: %w", err)
 	}
 
-	keys, err := readHostKeys(filepath.Dir(localHostKeyPath))
+	keys, err := readHostKeys(localHostKeyDir)
 	if err != nil {
 		return err
 	}
@@ -224,8 +224,7 @@ func SetUpForBootstrapKey(ctx context.Context, out io.Writer) error {
 	return nil
 }
 
-// readHostKeys reads the host's public keys from dir, ed25519 first, as
-// that's the one bootstrap asks for.
+// readHostKeys reads the host's public keys from dir, the one to pin first.
 func readHostKeys(dir string) ([]ssh.PublicKey, error) {
 	paths, err := filepath.Glob(filepath.Join(dir, "ssh_host_*_key.pub"))
 	if err != nil {
@@ -246,12 +245,6 @@ func readHostKeys(dir string) ([]ssh.PublicKey, error) {
 	if len(keys) == 0 {
 		return nil, fmt.Errorf("no host keys in %s", dir)
 	}
-	rank := func(k ssh.PublicKey) int {
-		if i := slices.Index(preferredHostKeyAlgorithms, k.Type()); i >= 0 {
-			return i
-		}
-		return len(preferredHostKeyAlgorithms)
-	}
-	slices.SortStableFunc(keys, func(a, b ssh.PublicKey) int { return rank(a) - rank(b) })
+	sortHostKeys(keys)
 	return keys, nil
 }

@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"text/template"
@@ -150,6 +151,9 @@ func (b *bootstrapper) setUp(ctx context.Context, install func(context.Context) 
 // the new pair is saved as pending before the host has it, and the old key
 // is only dropped once the new pair is saved as current.
 func (b *bootstrapper) rotate(ctx context.Context, current credentials, entry config.HostEntry) error {
+	if err := b.probe(ctx); err != nil {
+		return err
+	}
 	a, old, err := b.connectExisting(ctx, current, entry)
 	if err != nil {
 		return err
@@ -267,6 +271,93 @@ func (b *bootstrapper) connectExisting(
 	return a, pending, nil
 }
 
+// Repin moves each host's host_keys to the most preferred key it has, when
+// that's off a 256-bit curve. The key is learned from the agent over a
+// connection checked against the current host_keys, and replaces them only
+// once a connection checked against it works.
+func Repin(ctx context.Context, configDir string, hosts []string, out io.Writer) error {
+	repo, err := openRepo(configDir, out)
+	if err != nil {
+		return err
+	}
+	names, err := selectHosts(repo.Inventory(), hosts)
+	if err != nil {
+		return err
+	}
+	r := newRenderer(out)
+	r.section("Pinning host keys")
+	builds := NewEmbeddedBuilds()
+	failed := false
+	for _, name := range names {
+		result, err := repin(ctx, repo, builds, name)
+		if errors.Is(err, errNoStrongHostKey) {
+			r.item(r.p.warning(name + ": " + err.Error())...)
+			continue
+		}
+		if err != nil {
+			failed = true
+			r.item(r.p.failure(name + ": " + err.Error())...)
+			continue
+		}
+		r.item(r.p.ok("✓") + " " + name + ": " + result)
+	}
+	return failedErr(failed)
+}
+
+var errNoStrongHostKey = errors.New("has no host key off a 256-bit curve, so stays as it is")
+
+func repin(ctx context.Context, repo *config.Repo, builds Builds, name string) (string, error) {
+	h := &hostRun{target: newTarget(repo, name)}
+	if h.err != nil {
+		return "", h.err
+	}
+	h.connect(ctx, builds)
+	if h.agent != nil {
+		h.agent.bye()
+	}
+	if h.err != nil {
+		return "", h.err
+	}
+	var keys []ssh.PublicKey
+	for _, line := range h.facts.HostKeys {
+		if key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line)); err == nil {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		return "", errors.New("the agent found no host keys in /etc/ssh")
+	}
+	sortHostKeys(keys)
+	best := keys[0]
+	describe := fmt.Sprintf("%s %s", best.Type(), ssh.FingerprintSHA256(best))
+
+	// Read again, as connecting may have saved pending credentials.
+	entry := repo.Inventory().Hosts[name]
+	if !strongHostKey(best) {
+		return "", errNoStrongHostKey
+	}
+	if len(entry.HostKeys) == 1 && bytes.Equal(entry.HostKeys[0].Marshal(), best.Marshal()) {
+		return "already pinned to " + describe, nil
+	}
+
+	creds, err := revealCredentials(name, entry.SSHKey, entry.SudoPassword)
+	if err != nil {
+		return "", err
+	}
+	pinned := []config.HostKey{
+		{PublicKey: best},
+	}
+	a, _, err := connect(ctx, openSSH(name, hostAddress(name, entry), pinned, creds), builds)
+	if err != nil {
+		return "", fmt.Errorf("connecting with %s, so its host_keys are unchanged: %w", describe, err)
+	}
+	a.bye()
+	if err := repo.ReplaceHostKeys(name, best); err != nil {
+		return "", err
+	}
+	return "pinned to " + describe, nil
+}
+
 type credentials struct {
 	keyPEM        string
 	signer        ssh.Signer
@@ -330,6 +421,9 @@ type bootstrapper struct {
 	// passwordFirst sets the new password before the access files when
 	// rotating, for a host with no password yet.
 	passwordFirst bool
+	// firstAlgorithms are the host key algorithms to ask a host with no
+	// host_keys for, from probeHostKeyAlgorithms. Nil asks for any.
+	firstAlgorithms []string
 	// newHostKey is a key accepted during this bootstrap, to be saved once
 	// it has worked.
 	newHostKey ssh.PublicKey
@@ -341,6 +435,9 @@ type bootstrapper struct {
 // install connects as an account that already works on the host, uploads
 // the agent and runs the setup script.
 func (b *bootstrapper) install(ctx context.Context, user string, keyring sshagent.ExtendedAgent) error {
+	if err := b.probe(ctx); err != nil {
+		return err
+	}
 	var auth []ssh.AuthMethod
 	if keyring != nil {
 		auth = append(auth, ssh.PublicKeysCallback(keyring.Signers))
@@ -376,7 +473,7 @@ func (b *bootstrapper) install(ctx context.Context, user string, keyring sshagen
 			User:              user,
 			Auth:              auth,
 			HostKeyCallback:   b.hostKey(),
-			HostKeyAlgorithms: hostKeyAlgorithms(b.known),
+			HostKeyAlgorithms: b.hostKeyAlgorithms(),
 		},
 	)
 	if err != nil {
@@ -497,30 +594,91 @@ func (b *bootstrapper) installLocal(ctx context.Context) error {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("running setup: %w\n%s", err, strings.TrimSpace(string(out)))
 	}
-	return b.readLocalHostKey(localHostKeyPath)
+	return b.readLocalHostKey(localHostKeyDir)
 }
 
-const localHostKeyPath = "/etc/ssh/ssh_host_ed25519_key.pub"
+const localHostKeyDir = "/etc/ssh"
 
-// readLocalHostKey needs no confirmation of a new key, as it comes from this
-// machine's disk rather than over the network.
-func (b *bootstrapper) readLocalHostKey(path string) error {
+// readLocalHostKey pins this machine's preferred key from dir. It needs no
+// confirmation, as it comes from this machine's disk rather than over the
+// network.
+func (b *bootstrapper) readLocalHostKey(dir string) error {
 	if len(b.known) > 0 {
 		return nil
 	}
-	data, err := os.ReadFile(path)
+	keys, err := readHostKeys(dir)
 	if err != nil {
 		return err
 	}
-	var key config.HostKey
-	if err := key.UnmarshalText(data); err != nil {
-		return fmt.Errorf("parsing %s: %w", path, err)
-	}
+	key := keys[0]
 	if got := ssh.FingerprintSHA256(key); b.hostKeyFingerprint != "" && got != b.hostKeyFingerprint {
 		return fmt.Errorf("%s host key is %s, not %s", b.name, got, b.hostKeyFingerprint)
 	}
-	b.newHostKey = key.PublicKey
+	b.newHostKey = key
 	return nil
+}
+
+// probe sets firstAlgorithms for a host with no host_keys yet.
+func (b *bootstrapper) probe(ctx context.Context) error {
+	if len(b.known) > 0 || b.firstAlgorithms != nil {
+		return nil
+	}
+	var err error
+	b.firstAlgorithms, err = probeHostKeyAlgorithms(ctx, b.address)
+	return err
+}
+
+func (b *bootstrapper) hostKeyAlgorithms() []string {
+	if len(b.known) == 0 && b.firstAlgorithms != nil {
+		return b.firstAlgorithms
+	}
+	return hostKeyAlgorithms(b.known)
+}
+
+// probeHostKeyAlgorithms finds the host key algorithms to ask a host with no
+// host_keys for, so it presents the key to pin. The host picks the first of
+// them it has, and an RSA key's length is only known once it's presented, so
+// a host whose RSA key is too short is asked again without RSA. Nothing is
+// trusted from the probe: the key it leads to is still checked.
+func probeHostKeyAlgorithms(ctx context.Context, address string) ([]string, error) {
+	key, err := presentedHostKey(ctx, address, preferredHostKeyAlgorithms)
+	if err != nil || key.Type() != ssh.KeyAlgoRSA || strongRSA(key) {
+		return preferredHostKeyAlgorithms, err
+	}
+	withoutRSA := slices.DeleteFunc(
+		slices.Clone(preferredHostKeyAlgorithms),
+		func(a string) bool { return slices.Contains(keyAlgorithms(ssh.KeyAlgoRSA), a) },
+	)
+	if _, err := presentedHostKey(ctx, address, withoutRSA); err != nil {
+		// It has no other key, so its RSA one is the best there is.
+		return preferredHostKeyAlgorithms, nil
+	}
+	return withoutRSA, nil
+}
+
+// presentedHostKey is the key the host at address presents when asked for
+// algos, without logging in.
+func presentedHostKey(ctx context.Context, address string, algos []string) (ssh.PublicKey, error) {
+	var presented ssh.PublicKey
+	errSeen := errors.New("host key seen")
+	client, err := dialSSH(ctx,
+		address,
+		&ssh.ClientConfig{
+			User: features.SensibleUser,
+			HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+				presented = key
+				return errSeen
+			},
+			HostKeyAlgorithms: algos,
+		},
+	)
+	if client != nil {
+		_ = client.Close()
+	}
+	if presented == nil {
+		return nil, fmt.Errorf("reading host key: %w", err)
+	}
+	return presented, nil
 }
 
 // hostKey checks the host's key against its host_keys, asking about the key
@@ -655,7 +813,7 @@ var (
 
 func (b *bootstrapper) transport(signer ssh.Signer, password string) *OpenSSH {
 	hostKey := b.hostKey()
-	algos := hostKeyAlgorithms(b.known)
+	algos := b.hostKeyAlgorithms()
 	if b.newHostKey != nil {
 		hostKey = ssh.FixedHostKey(b.newHostKey)
 		algos = keyAlgorithms(b.newHostKey.Type())
