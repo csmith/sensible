@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -1131,6 +1132,63 @@ func TestExecute_oidcClientSharedWithAHostOutsideTheRunKeepsItsURLs(t *testing.T
 		},
 		f.records["smarts"],
 	)
+}
+
+func TestExecute_oidcClientSharedWithAHostThatFailsToPlanKeepsItsURLs(t *testing.T) {
+	f := newOIDCFixture(t)
+	f.declared["acidburn"] = map[string]config.OIDCClientConfig{"app": withCallback("https://a.example.com/new")}
+	f.existing(
+		"app",
+		map[string]any{
+			"callbackURLs": []any{"https://a.example.com/old", "https://b.example.com/cb"},
+		},
+		"ours",
+	)
+	f.shareRecorded(map[string]string{"acidburn": "https://a.example.com/old", "smarts": "https://b.example.com/cb"})
+
+	err := f.runner.Execute(
+		t.Context(),
+		[]target{
+			f.target("acidburn", &fakeAgent{}),
+			{name: "smarts", err: errors.New("no credentials")},
+		},
+		true,
+	)
+
+	require.ErrorIs(t, err, errFailed)
+	assert.Contains(t, f.out.String(), "  ✓ client app\n")
+	assert.Equal(
+		t,
+		[]any{"https://a.example.com/new", "https://b.example.com/cb"},
+		f.pocketID.clients["app"]["callbackURLs"],
+	)
+	assert.Equal(
+		t,
+		&config.SavedOIDCURLs{
+			Callback: []string{"https://b.example.com/cb"},
+		},
+		f.records["smarts"]["app"].URLs,
+	)
+}
+
+func TestExecute_oidcClientOnlyAHostThatFailsToPlanHadIsLeftAlone(t *testing.T) {
+	f := newOIDCFixture(t)
+	f.existing("app", nil, "ours")
+	f.shareRecorded(map[string]string{"smarts": "https://app.example.com/callback"})
+
+	err := f.runner.Execute(
+		t.Context(),
+		[]target{
+			f.target("acidburn", &fakeAgent{}),
+			{name: "smarts", err: errors.New("no credentials")},
+		},
+		true,
+	)
+
+	require.ErrorIs(t, err, errFailed)
+	assert.NotContains(t, f.out.String(), "OIDC")
+	assert.Contains(t, f.records["smarts"], "app")
+	assert.Equal(t, []any{"https://app.example.com/callback"}, f.pocketID.clients["app"]["callbackURLs"])
 }
 
 func TestExecute_oidcClientSharedWithAHostOutsideTheRunNeedsNoChange(t *testing.T) {

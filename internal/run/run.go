@@ -60,15 +60,16 @@ func Run(ctx context.Context, opts Options) error {
 	}
 
 	r := &Runner{
-		Out:         out,
-		Confirm:     confirmOnTerminal,
-		Ask:         askOnTerminal,
-		Builds:      builder,
-		Compile:     compiler(repo),
-		DNS:         newDNSProvider,
-		DNSSettings: repo.DNS(),
-		Vhosts:      repo.Vhosts(),
-		DNSNames:    dnsNames(repo.Inventory()),
+		Out:            out,
+		Confirm:        confirmOnTerminal,
+		Ask:            askOnTerminal,
+		Builds:         builder,
+		Compile:        compiler(repo),
+		DNS:            newDNSProvider,
+		DNSSettings:    repo.DNS(),
+		Vhosts:         repo.Vhosts(),
+		UnmappedVhosts: repo.UnmappedVhosts(),
+		DNSNames:       dnsNames(repo.Inventory()),
 
 		DNSState:     repo.DNSState(),
 		SaveDNSState: repo.SaveDNSState,
@@ -421,8 +422,10 @@ type Runner struct {
 	DNSSettings config.DNSSettings
 	// Vhosts maps each vhost to the hosts serving it, and DNSNames each
 	// host to its dns_name, for all hosts, not just those in the run.
-	Vhosts   map[string][]string
-	DNSNames map[string]string
+	// UnmappedVhosts are the hosts that may serve vhosts Vhosts doesn't map.
+	Vhosts         map[string][]string
+	UnmappedVhosts []string
+	DNSNames       map[string]string
 	// DNSState maps each name sensible has set records for to the types it
 	// manages there, and SaveDNSState replaces it. With no SaveDNSState,
 	// names aren't recorded.
@@ -519,14 +522,6 @@ func (r *Runner) Execute(ctx context.Context, targets []target, yes bool) error 
 		[]crossHostStep{r.dnsStep(dns), oidc.step()},
 		func(s crossHostStep) bool { return s.changes == 0 },
 	)
-	if anyFailed(runs) && len(steps) > 0 {
-		out.line("")
-		for _, st := range steps {
-			out.line(out.p.change(fmt.Sprintf("! %s won't be applied, as not every host could be planned", st.name)))
-		}
-		steps = nil
-	}
-
 	s := summarise(runs, steps)
 	if s.empty() {
 		// With failures, there may be changes that couldn't be planned.
@@ -669,9 +664,9 @@ func remoteDiff(remote, config []byte) string {
 	return text.UnifiedDiff(printable(string(remote)), printable(string(config)), 3)
 }
 
-// crossHostStep is a change worked out from the configuration of every
-// host, such as DNS records. It's only applied when every host in the run
-// planned, as a host that didn't may have changed what it should be.
+// crossHostStep is a change worked out from the configuration of more than
+// one host, such as DNS records. A host that couldn't be planned counts as
+// one outside the run.
 type crossHostStep struct {
 	// name is plural, e.g. "DNS changes".
 	name    string

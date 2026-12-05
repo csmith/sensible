@@ -135,13 +135,11 @@ type oidcPlan struct {
 // planOIDC works out the changes the clients and APIs the running hosts
 // declare need. Hosts outside the run that share a client keep the callback
 // URLs they had when they were last applied, and an API only moves from
-// another host if that host is in the run and no longer declares it.
+// another host if that host is in the run and no longer declares it. A host
+// that couldn't be planned counts as one outside the run.
 func (r *Runner) planOIDC(ctx context.Context, runs []*hostRun) oidcPlan {
 	var p oidcPlan
-	byName := map[string]*hostRun{}
-	for _, h := range runs {
-		byName[h.name] = h
-	}
+	byName := plannedByName(runs)
 	clients := p.declaredClients(runs)
 	dropped := droppedClients(runs, clients, r.OIDCOwners)
 	apis := p.declared(runs, "api", func(h *hostRun) []string { return slices.Collect(maps.Keys(h.oidcAPIs)) })
@@ -162,9 +160,34 @@ func (r *Runner) planOIDC(ctx context.Context, runs []*hostRun) oidcPlan {
 		p.planDropped(ctx, provider, dropped, byName, r.OIDCOwners)
 	}
 	if ok && len(apis) > 0 {
-		p.planAPIs(ctx, provider, apis, byName, r.OIDCAPIOwners, planned)
+		p.planAPIs(ctx, provider, apis, byName, unplannedNames(runs), r.OIDCAPIOwners, planned)
 	}
 	return p
+}
+
+// plannedByName maps the name of each host in the run that could be planned
+// to it. Those that couldn't are left out, as their declarations aren't
+// known, so they're treated like hosts outside the run.
+func plannedByName(runs []*hostRun) map[string]*hostRun {
+	byName := map[string]*hostRun{}
+	for _, h := range runs {
+		if h.agent != nil && h.err == nil {
+			byName[h.name] = h
+		}
+	}
+	return byName
+}
+
+// unplannedNames are the names of the hosts in the run that couldn't be
+// planned.
+func unplannedNames(runs []*hostRun) []string {
+	var out []string
+	for _, h := range runs {
+		if h.agent == nil || h.err != nil {
+			out = append(out, h.name)
+		}
+	}
+	return out
 }
 
 // oidcURLsChange is a planned change to the URLs of the metadata documents
@@ -455,12 +478,16 @@ func nameList(names []string) string {
 
 // previousHost is the host in the run that sensible managed something h
 // declares for until now, given its owner, or nil if that's h or no host.
-func previousHost(owner string, h *hostRun, byName map[string]*hostRun) (*hostRun, error) {
+// unplanned are the hosts in the run that couldn't be planned.
+func previousHost(owner string, h *hostRun, byName map[string]*hostRun, unplanned []string) (*hostRun, error) {
 	if owner == "" || owner == h.name {
 		return nil, nil
 	}
 	if from := byName[owner]; from != nil {
 		return from, nil
+	}
+	if slices.Contains(unplanned, owner) {
+		return nil, fmt.Errorf("held back, as %s has it now and couldn't be planned", owner)
 	}
 	both := []string{owner, h.name}
 	slices.Sort(both)
@@ -666,10 +693,7 @@ func droppedClients(
 	declared map[string]*declaredClient,
 	owners map[string]map[string]config.SavedOIDCClient,
 ) map[string][]*hostRun {
-	byName := map[string]*hostRun{}
-	for _, h := range runs {
-		byName[h.name] = h
-	}
+	byName := plannedByName(runs)
 	dropped := map[string][]*hostRun{}
 	for _, h := range runs {
 		if h.agent == nil || h.err != nil {

@@ -129,15 +129,17 @@ func (r *Runner) managedNames(runs []*hostRun) ([]managedName, []string) {
 
 	vhosts, vhostWarnings := r.vhostNames(running)
 	names = append(names, vhosts...)
-	return append(names, r.retiredNames()...), append(warnings, vhostWarnings...)
+	retired, retiredWarnings := r.retiredNames()
+	return append(names, retired...), slices.Concat(warnings, vhostWarnings, retiredWarnings)
 }
 
 // retiredNames are the names sensible has set records for that no host in
 // the inventory declares, as its dns_name or a vhost, whether or not it's in
-// the run.
-func (r *Runner) retiredNames() []managedName {
+// the run. While a host's vhosts can't all be worked out, they're left alone
+// with a warning, as it may still serve them.
+func (r *Runner) retiredNames() ([]managedName, []string) {
 	if r.DNSSettings.Provider == "" {
-		return nil
+		return nil, nil
 	}
 	declared := map[string]bool{}
 	for vhost := range r.Vhosts {
@@ -157,7 +159,20 @@ func (r *Runner) retiredNames() []managedName {
 		}
 		names = append(names, managedName{fqdn: name, types: types, retired: true})
 	}
-	return names
+	if len(names) > 0 && len(r.UnmappedVhosts) > 0 {
+		fqdns := make([]string, len(names))
+		for i, n := range names {
+			fqdns[i] = n.fqdn
+		}
+		return nil, []string{
+			fmt.Sprintf(
+				"leaving retired names %s alone, as role params on %s don't resolve, so they may be its vhosts",
+				strings.Join(fqdns, ", "),
+				joinAnd(r.UnmappedVhosts),
+			),
+		}
+	}
+	return names, nil
 }
 
 // vhostNames are the vhosts the running hosts serve, each with the records

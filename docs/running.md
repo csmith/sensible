@@ -65,9 +65,9 @@ if the answer changes it. See [Files](files.md#changes-made-on-the-host).
 
 Once confirmed, or straight away with `--yes`, the hosts are applied in
 parallel, stopping at the first failure on each. Changes that aren't bound to
-one host, such as DNS records and OIDC clients, are planned from every host's
-configuration, so they're only applied when every host in the run could be
-planned. A handler that fails, or a stack whose files changed but which
+one host, such as DNS records and OIDC clients, are applied after the hosts. A
+host that couldn't be planned is treated like one outside the run, so only the
+changes that depend on it are held back. A handler that fails, or a stack whose files changed but which
 couldn't be recreated, is remembered on the host and done on the next apply.
 
 Every file sensible writes starts with `# Managed by sensible.`, where the

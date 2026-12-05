@@ -692,7 +692,7 @@ func TestExecute_dnsIsPlannedFromFactsAndAppliedAfterHosts(t *testing.T) {
 	assert.Equal(t, "example.com", provider.applied[0].zone)
 }
 
-func TestExecute_dnsIsHeldBackWhenAHostFailsToPlan(t *testing.T) {
+func TestExecute_dnsIsAppliedWhenAnotherHostFailsToPlan(t *testing.T) {
 	f, provider, _ := dnsFixture(t)
 	acidburn := f.target("acidburn", &fakeAgent{
 		status: deferDocker,
@@ -712,10 +712,9 @@ func TestExecute_dnsIsHeldBackWhenAHostFailsToPlan(t *testing.T) {
 	require.ErrorIs(t, err, errFailed)
 	out := f.out.String()
 	assert.Contains(t, out, "~ A acidburn.example.com  203.0.113.1 → 203.0.113.2")
-	assert.Contains(t, out, "! DNS changes won't be applied, as not every host could be planned")
 	assert.Contains(t, out, "✓ service docker")
-	assert.NotContains(t, out, "Applying DNS changes")
-	assert.Empty(t, provider.applied)
+	assert.Contains(t, out, "> Applying DNS changes\n  ✓ A acidburn.example.com\n")
+	require.Len(t, provider.applied, 1)
 }
 
 func TestExecute_dnsRemovesRetiredNames(t *testing.T) {
@@ -758,12 +757,13 @@ func TestExecute_dnsRemovesRetiredNames(t *testing.T) {
 	)
 }
 
-func TestExecute_retiredNamesAreKeptWhenAHostFailsToPlan(t *testing.T) {
+func TestExecute_retiredNamesAreKeptWhileAHostsVhostsAreUnmapped(t *testing.T) {
 	f, provider, _ := dnsFixture(t)
 	provider.records = append(provider.records, dnsRecord{id: "3", name: "old", rtype: "A", content: "203.0.113.1"})
 	f.runner.DNSState = map[string][]string{
 		"old.example.com": {"A"},
 	}
+	f.runner.UnmappedVhosts = []string{"smarts"}
 	f.runner.SaveDNSState = func(map[string][]string) error {
 		t.Error("saved DNS state")
 		return nil
@@ -778,7 +778,13 @@ func TestExecute_retiredNamesAreKeptWhenAHostFailsToPlan(t *testing.T) {
 	)
 
 	require.ErrorIs(t, err, errFailed)
-	assert.Contains(t, f.out.String(), "- A old.example.com  203.0.113.1")
+	assert.Contains(
+		t,
+		f.out.String(),
+		"leaving retired names old.example.com alone, as role params on smarts don't resolve, "+
+			"so they may be its vhosts",
+	)
+	assert.NotContains(t, f.out.String(), "- A old.example.com")
 	assert.Empty(t, provider.applied)
 }
 

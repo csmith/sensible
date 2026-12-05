@@ -1296,8 +1296,11 @@ type Repo struct {
 	// params are each role's declared parameters: role.yml's, then those
 	// with each OS variant's merged over them.
 	params map[string][]ast.Node
-	// vhosts maps each vhost to the hosts serving it.
-	vhosts map[string][]string
+	// vhosts maps each vhost to the hosts serving it. unmappedVhosts are
+	// the hosts whose params for a role don't resolve, so may serve vhosts
+	// that aren't in it.
+	vhosts         map[string][]string
+	unmappedVhosts []string
 	// dnsState maps each name sensible has set records for to the types it
 	// manages there.
 	dnsState     map[string][]string
@@ -1405,6 +1408,12 @@ func (r *Repo) OIDC() OIDCSettings {
 // Vhosts maps each vhost, as written with !vhost, to the hosts serving it.
 func (r *Repo) Vhosts() map[string][]string {
 	return r.vhosts
+}
+
+// UnmappedVhosts are the hosts that may serve vhosts Vhosts doesn't map, as
+// their params for a role don't resolve, in order.
+func (r *Repo) UnmappedVhosts() []string {
+	return r.unmappedVhosts
 }
 
 // WriteCredentials encrypts the host's credentials into its state file,

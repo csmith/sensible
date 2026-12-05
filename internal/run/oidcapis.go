@@ -64,6 +64,7 @@ func (p *oidcPlan) planAPIs(
 	provider oidcProvider,
 	declared map[string]*hostRun,
 	byName map[string]*hostRun,
+	unplanned []string,
 	owners map[string]string,
 	planned map[string]bool,
 ) {
@@ -74,7 +75,7 @@ func (p *oidcPlan) planAPIs(
 	}
 	for _, identifier := range slices.Sorted(maps.Keys(declared)) {
 		h := declared[identifier]
-		from, err := previousHost(owners[identifier], h, byName)
+		from, err := previousHost(owners[identifier], h, byName, unplanned)
 		if err != nil {
 			p.errs = append(p.errs, fmt.Errorf("api %s: %w", identifier, err))
 			continue

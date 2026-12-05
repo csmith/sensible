@@ -73,7 +73,9 @@ This only depends on the configuration, not on which hosts are in the run: a
 name a host outside the run still has isn't removed, and a name nothing has
 any more is removed whichever hosts are run. A retired name in a zone the
 account doesn't have, or can't change, is left alone with a warning, and
-remembered until it can be removed.
+remembered until it can be removed. While a host sets a role parameter the role
+doesn't declare, its vhosts can't all be worked out, so retired names are left
+alone, with a warning, until that's fixed.
 
 Names retired before sensible kept `dns.state.yml` aren't in it, so their
 records have to be removed by hand.
@@ -82,5 +84,7 @@ records have to be removed by hand.
 
 DNS changes are planned from every host's configuration once the hosts in the
 run have been planned, and shown with the rest of the plan. They're applied
-after the hosts, and only if every host in the run could be planned, as one
-that couldn't may have changed what the records should be.
+after the hosts, even if a host in the run couldn't be planned: its own name
+is only changed if it could be reached, and its vhosts still get the records
+for every host serving them, as both come from its facts and the inventory
+rather than its plan.

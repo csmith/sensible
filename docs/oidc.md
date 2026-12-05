@@ -138,5 +138,8 @@ state file records that sensible manages it. Once nothing declares one, prune
 offers to delete it, or to forget it, leaving it in the provider. To move an
 API to another host, apply both hosts together.
 
-Like DNS, OIDC changes are shown with the plan and applied after the hosts,
-only if every host in the run could be planned.
+Like DNS, OIDC changes are shown with the plan and applied after the hosts.
+A host in the run that couldn't be planned is treated like one outside it: its
+clients and APIs are left as they are, and it keeps its callback URLs in the
+clients it shares. The only changes held back are those that need it, such as
+moving an API it has to another host, and each is reported with the host.

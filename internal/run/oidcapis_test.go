@@ -2,6 +2,7 @@ package run
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -505,6 +506,35 @@ func TestExecute_oidcAPIMovesBetweenHostsInTheSameRun(t *testing.T) {
 	assert.Contains(t, f.out.String(), "  ~ api "+testIdentifier+"  host: acidburn → smarts\n")
 	assert.Empty(t, f.apiRecords["acidburn"])
 	assert.Equal(t, []string{testIdentifier}, f.apiRecords["smarts"])
+}
+
+func TestExecute_oidcAPIIsHeldBackWhenItsHostFailsToPlan(t *testing.T) {
+	f := newOIDCFixture(t)
+	f.existing("app", nil, "ours")
+	f.existingAPI(nil)
+	f.manageAPI()
+	f.declaredAPIs["smarts"] = map[string]config.OIDCAPIConfig{testIdentifier: testAPI}
+	f.declared["smarts"] = map[string]config.OIDCClientConfig{"other": testClient}
+
+	err := f.runner.Execute(
+		t.Context(),
+		[]target{
+			{name: "acidburn", err: errors.New("no credentials")},
+			f.target("smarts", &fakeAgent{}),
+		},
+		true,
+	)
+
+	require.ErrorIs(t, err, errFailed)
+	assert.Contains(
+		t,
+		f.out.String(),
+		"api "+testIdentifier+": held back, as acidburn has it now and couldn't be planned",
+	)
+	assert.Contains(t, f.out.String(), "  ✓ client other\n")
+	assert.NotContains(t, f.out.String(), "✓ api ")
+	assert.Equal(t, []string{testIdentifier}, f.apiRecords["acidburn"])
+	assert.Empty(t, f.apiRecords["smarts"])
 }
 
 func TestExecute_oidcAPIPlanErrors(t *testing.T) {

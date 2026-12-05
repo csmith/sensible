@@ -595,6 +595,26 @@ func TestVhosts_anchoredHostEntry(t *testing.T) {
 	)
 }
 
+func TestVhosts_hostWhoseParamsDontResolveIsUnmapped(t *testing.T) {
+	r := newTestRepo(
+		t,
+		map[string]string{
+			"hosts.d/hosts.yml": "alpha:\n  roles: {web: {name: !vhost a.example.com}}\n" +
+				"beta:\n  roles: {web: {colour: !vhost b.example.com}}\n",
+			"roles/web/role.yml": "params:\n  name: ~\n",
+		},
+	).open(t)
+
+	assert.Equal(
+		t,
+		map[string][]string{
+			"a.example.com": {"alpha"},
+		},
+		r.Vhosts(),
+	)
+	assert.Equal(t, []string{"beta"}, r.UnmappedVhosts())
+}
+
 func TestVhosts_placeholders(t *testing.T) {
 	r := newTestRepo(
 		t,

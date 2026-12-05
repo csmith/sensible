@@ -1314,9 +1314,11 @@ func (r *Repo) vhostSources(file, name string) ([]ast.Node, ast.Node, error) {
 
 // mapVhosts works out which hosts serve each vhost. A vhost can't also be
 // a host's dns_name, as both would set its address records. Parameters
-// that don't resolve are left for HostConfig to report.
+// that don't resolve are left for HostConfig to report, and their hosts noted
+// as unmapped.
 func (r *Repo) mapVhosts() error {
 	r.vhosts = map[string][]string{}
+	r.unmappedVhosts = nil
 	dnsNames := map[string]string{}
 	for name, e := range r.inventory.Hosts {
 		if e.DNSName != "" {
@@ -1326,9 +1328,12 @@ func (r *Repo) mapVhosts() error {
 	for _, name := range slices.Sorted(maps.Keys(r.inventory.Hosts)) {
 		roles := r.hostRoles(name)
 		for _, role := range slices.Sorted(maps.Keys(roles)) {
-			vhosts, err := r.hostRoleVhosts(name, role, roles[role])
+			vhosts, resolved, err := r.hostRoleVhosts(name, role, roles[role])
 			if err != nil {
 				return fmt.Errorf("%s: role %s: %w", name, role, err)
+			}
+			if !resolved && !slices.Contains(r.unmappedVhosts, name) {
+				r.unmappedVhosts = append(r.unmappedVhosts, name)
 			}
 			for _, vhost := range vhosts {
 				if other, ok := dnsNames[vhost]; ok {
@@ -1344,11 +1349,16 @@ func (r *Repo) mapVhosts() error {
 }
 
 // hostRoleVhosts are the vhosts a role serves on a host that sets params
-// for it.
-func (r *Repo) hostRoleVhosts(host, role string, params RoleParams) ([]string, error) {
+// for it, and whether those params resolve. Those that don't give none of
+// the vhosts in the params.
+func (r *Repo) hostRoleVhosts(host, role string, params RoleParams) ([]string, bool, error) {
 	tags := slices.Clone(r.roleVhosts[role])
+	resolved := true
 	for _, declared := range r.params[role] {
-		values, _ := resolveParams(declared, params)
+		values, err := resolveParams(declared, params)
+		if err != nil {
+			resolved = false
+		}
 		for _, name := range slices.Sorted(maps.Keys(values)) {
 			tags = append(tags, findTags(values[name], vhostTag)...)
 		}
@@ -1365,11 +1375,11 @@ func (r *Repo) hostRoleVhosts(host, role string, params RoleParams) ([]string, e
 	for _, tag := range tags {
 		names, err := r.hostVhostNames(placeholders, tag)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		vhosts = append(vhosts, names...)
 	}
-	return vhosts, nil
+	return vhosts, resolved, nil
 }
 
 // hostVhostNames are the domain names in a !vhost on a host. One written in
