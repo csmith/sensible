@@ -317,9 +317,26 @@ type PamRSSHConfig struct {
 }
 
 type SSHDConfig struct {
-	Settings map[string]string `yaml:"settings"`
+	Settings map[string]SSHDSetting `yaml:"settings"`
 	// AuthorizedKeys are each user's login keys.
 	AuthorizedKeys map[string]Set `yaml:"authorized_keys"`
+}
+
+// SSHDSetting is an sshd setting's values, each written as its own line. A
+// scalar is a single value, and a list, which roles concatenate, drops
+// duplicates like Set.
+type SSHDSetting []string
+
+func (v *SSHDSetting) UnmarshalYAML(ctx context.Context, node ast.Node) error {
+	if _, ok := node.(*ast.SequenceNode); ok {
+		return decode(ctx, node, (*Set)(v))
+	}
+	var s string
+	if err := decode(ctx, node, &s); err != nil {
+		return err
+	}
+	*v = SSHDSetting{s}
+	return nil
 }
 
 type TailscaleConfig struct {

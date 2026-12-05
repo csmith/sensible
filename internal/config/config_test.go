@@ -124,7 +124,14 @@ tailscale:
 		c.Users,
 	)
 	assert.Equal(t, Set{"chris"}, c.Docker.Users)
-	assert.Equal(t, map[string]string{"Banner": "/etc/issue.net", "MaxSessions": "4"}, c.SSHD.Settings)
+	assert.Equal(
+		t,
+		map[string]SSHDSetting{
+			"Banner":      {"/etc/issue.net"},
+			"MaxSessions": {"4"},
+		},
+		c.SSHD.Settings,
+	)
 	assert.Equal(t, map[string]string{"ssh": "true", "relay-server-port": "40000"}, c.Tailscale.Settings)
 	assert.Nil(t, c.Firewall)
 	assert.Nil(t, c.Vim)
@@ -381,7 +388,13 @@ users: !replace
 		},
 		c.Users,
 	)
-	assert.Equal(t, map[string]string{"chris": "green"}, c.SSHD.Settings)
+	assert.Equal(
+		t,
+		map[string]SSHDSetting{
+			"chris": {"green"},
+		},
+		c.SSHD.Settings,
+	)
 }
 
 func TestHostConfig_dockerDaemon(t *testing.T) {
@@ -472,11 +485,38 @@ func TestHostConfig_conflictingRoles(t *testing.T) {
 		files("sshd:\n  settings: {MaxAuthTries: \"4\", LogLevel: VERBOSE}\n  authorized_keys: {chris: [k2]}\n"),
 	).open(t).HostConfig("alpha", "debian")
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"MaxAuthTries": "4", "LogLevel": "VERBOSE"}, c.SSHD.Settings)
+	assert.Equal(
+		t,
+		map[string]SSHDSetting{
+			"MaxAuthTries": {"4"},
+			"LogLevel":     {"VERBOSE"},
+		},
+		c.SSHD.Settings,
+	)
 	assert.Equal(t, Set{"k1", "k2"}, c.SSHD.AuthorizedKeys["chris"])
 
 	_, err = newTestRepo(t, files("sshd:\n  settings: {MaxAuthTries: 6}\n")).open(t).HostConfig("alpha", "debian")
 	assert.ErrorContains(t, err, "role one and role two set sshd.settings.MaxAuthTries differently")
+}
+
+func TestHostConfig_sshdSettingLists(t *testing.T) {
+	c, err := newTestRepo(
+		t,
+		map[string]string{
+			"hosts.d/hosts.yml":  "alpha:\n  roles: {one: , two: }\n",
+			"roles/one/role.yml": "sshd:\n  settings: {Port: [22, 2222], MaxAuthTries: 4}\n",
+			"roles/two/role.yml": "sshd:\n  settings: {Port: [2222, 2200]}\n",
+		},
+	).open(t).HostConfig("alpha", "debian")
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		map[string]SSHDSetting{
+			"Port":         {"22", "2222", "2200"},
+			"MaxAuthTries": {"4"},
+		},
+		c.SSHD.Settings,
+	)
 }
 
 func TestHostConfig_errors(t *testing.T) {

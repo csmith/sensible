@@ -40,7 +40,9 @@ func testHost(osFamily string) Host {
 				Keys: []string{"ssh-ed25519 AAAA sudo"},
 			},
 			SSHD: &config.SSHDConfig{
-				Settings: map[string]string{"MaxAuthTries": "3"},
+				Settings: map[string]config.SSHDSetting{
+					"MaxAuthTries": {"3"},
+				},
 				AuthorizedKeys: map[string]config.Set{
 					"alice": {"ssh-ed25519 AAAA alice"},
 					"bob":   {"ssh-ed25519 AAAA bob"},
@@ -2271,10 +2273,10 @@ func TestResources_sshdListenSettingsRestartSocket(t *testing.T) {
 			func(t *testing.T) {
 				h := testHost(osFamily)
 				h.Config.AUR.Packages = nil
-				h.Config.SSHD.Settings = map[string]string{
-					"MaxAuthTries":  "3",
-					"Port":          "2222",
-					"listenaddress": "192.0.2.1",
+				h.Config.SSHD.Settings = map[string]config.SSHDSetting{
+					"MaxAuthTries":  {"3"},
+					"Port":          {"22", "2222"},
+					"listenaddress": {"192.0.2.1"},
 				}
 				rs, err := Resources(h)
 				require.NoError(t, err)
@@ -2292,7 +2294,11 @@ func TestResources_sshdListenSettingsRestartSocket(t *testing.T) {
 
 				listen, ok := find[host.File](rs, "file:"+sshdListenDropIn)
 				require.True(t, ok)
-				assert.Equal(t, managedLines([]string{"Port 2222", "listenaddress 192.0.2.1"}), listen.Content)
+				assert.Equal(
+					t,
+					managedLines([]string{"Port 22", "Port 2222", "listenaddress 192.0.2.1"}),
+					listen.Content,
+				)
 				require.Len(t, listen.Notify, 2)
 				assert.Equal(t, host.ServiceAction{Name: unit, Action: "reload"}, listen.Notify[0])
 				restart, ok := listen.Notify[1].(host.Command)
@@ -2301,6 +2307,43 @@ func TestResources_sshdListenSettingsRestartSocket(t *testing.T) {
 			},
 		)
 	}
+}
+
+func TestResources_sshdSettingLists(t *testing.T) {
+	h := testHost(debian)
+	h.Config.AUR = nil
+	h.Config.SSHD.Settings = map[string]config.SSHDSetting{
+		"AcceptEnv":    {"LANG", "LC_*"},
+		"MaxAuthTries": {"3"},
+	}
+	rs, err := Resources(h)
+	require.NoError(t, err)
+	settings, ok := find[host.File](rs, "file:"+sshdDropIn)
+	require.True(t, ok)
+	assert.Equal(t, managedLines([]string{"AcceptEnv LANG", "AcceptEnv LC_*", "MaxAuthTries 3"}), settings.Content)
+
+	h.Config.SSHD.Settings = map[string]config.SSHDSetting{
+		"maxauthtries": {"3", "4"},
+	}
+	_, err = Resources(h)
+	require.ErrorContains(t, err, "sshd.settings.maxauthtries takes one value")
+
+	// sshd combines every line of an access list.
+	h.Config.SSHD.Settings = map[string]config.SSHDSetting{
+		"AllowUsers": {"chris", "sensible"},
+	}
+	_, err = Resources(h)
+	require.NoError(t, err)
+	h.Config.SSHD.Settings = map[string]config.SSHDSetting{
+		"AllowUsers": {"chris", "root"},
+	}
+	_, err = Resources(h)
+	require.ErrorContains(t, err, "sshd.settings.AllowUsers must admit sensible")
+	h.Config.SSHD.Settings = map[string]config.SSHDSetting{
+		"DenyUsers": {"root", "sensible"},
+	}
+	_, err = Resources(h)
+	assert.ErrorContains(t, err, "sshd.settings.DenyUsers must not match sensible")
 }
 
 func TestResources_sshdAccessListsAdmitSensible(t *testing.T) {
@@ -2328,7 +2371,9 @@ func TestResources_sshdAccessListsAdmitSensible(t *testing.T) {
 			func(t *testing.T) {
 				h := testHost(debian)
 				h.Config.AUR = nil
-				h.Config.SSHD.Settings = map[string]string{tt.key: tt.value}
+				h.Config.SSHD.Settings = map[string]config.SSHDSetting{
+					tt.key: {tt.value},
+				}
 				_, err := Resources(h)
 				if tt.err == "" {
 					assert.NoError(t, err)

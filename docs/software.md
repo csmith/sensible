@@ -159,6 +159,10 @@ tailscale:
     advertise-exit-node: "true"
 ```
 
+With `ssh` on, tailscaled takes port 22 on the tailnet address, so sensible
+reaches the host over the tailnet on a second sshd port. See
+[Over Tailscale SSH](accounts.md#over-tailscale-ssh).
+
 Settings are flag names without `--`. Those sensible knows how to read back
 are only set when they differ; others are set on every apply.
 

@@ -107,6 +107,22 @@ const (
 // file, as changing them means restarting the socket that starts sshd.
 var sshdListenSettings = []string{"addressfamily", "listenaddress", "port"}
 
+// sshdRepeatableSettings are those sshd takes from every line that gives
+// them, lowercased, so they may be given a list. sshd uses only the first
+// line of any other.
+var sshdRepeatableSettings = []string{
+	"acceptenv",
+	"allowgroups",
+	"allowusers",
+	"denygroups",
+	"denyusers",
+	"hostcertificate",
+	"hostkey",
+	"listenaddress",
+	"port",
+	"subsystem",
+}
+
 func sshd(h Host) ([]host.Resource, error) {
 	c := h.Config.SSHD
 	if c == nil {
@@ -117,13 +133,19 @@ func sshd(h Host) ([]host.Resource, error) {
 
 	var lines, listen []string
 	for _, k := range slices.Sorted(maps.Keys(c.Settings)) {
-		if err := sshdAdmitsSensible(k, c.Settings[k]); err != nil {
+		values := c.Settings[k]
+		if len(values) > 1 && !slices.Contains(sshdRepeatableSettings, strings.ToLower(k)) {
+			return nil, fmt.Errorf("sshd.settings.%s takes one value, as sshd ignores all but the first", k)
+		}
+		if err := sshdAdmitsSensible(k, values); err != nil {
 			return nil, err
 		}
-		if slices.Contains(sshdListenSettings, strings.ToLower(k)) {
-			listen = append(listen, k+" "+c.Settings[k])
-		} else {
-			lines = append(lines, k+" "+c.Settings[k])
+		for _, v := range values {
+			if slices.Contains(sshdListenSettings, strings.ToLower(k)) {
+				listen = append(listen, k+" "+v)
+			} else {
+				lines = append(lines, k+" "+v)
+			}
 		}
 	}
 
@@ -195,8 +217,9 @@ func sshd(h Host) ([]host.Resource, error) {
 }
 
 // sshdAdmitsSensible rejects an access list that would shut the sensible
-// account out, which the access drop-in's Match block can't undo.
-func sshdAdmitsSensible(key, value string) error {
+// account out, which the access drop-in's Match block can't undo. sshd
+// combines the patterns of every line that gives the list.
+func sshdAdmitsSensible(key string, values []string) error {
 	var allow, users bool
 	switch strings.ToLower(key) {
 	case "allowusers":
@@ -211,7 +234,7 @@ func sshdAdmitsSensible(key, value string) error {
 	}
 	// The account's primary group shares its name.
 	matched := slices.ContainsFunc(
-		strings.Fields(value),
+		strings.Fields(strings.Join(values, " ")),
 		func(p string) bool {
 			if users {
 				p, _, _ = strings.Cut(p, "@")

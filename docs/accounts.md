@@ -77,6 +77,36 @@ replacing whatever was there. `AllowUsers`, `AllowGroups`, `DenyUsers` and
 `DenyGroups` must admit the `sensible` account, or sensible couldn't reach the
 host, so settings that wouldn't are rejected.
 
+A setting that sshd takes more than once may be given a list, with each value
+written as its own line. These are `Port`, `ListenAddress`, `AcceptEnv`,
+`AllowUsers`, `AllowGroups`, `DenyUsers`, `DenyGroups`, `HostKey`,
+`HostCertificate` and `Subsystem`. Lists from several roles are combined. Any
+other setting takes one value, as sshd ignores all but the first.
+
+### Over Tailscale SSH
+
+With Tailscale SSH on, tailscaled answers port 22 on the host's tailnet
+address in place of sshd, and lets in only who the tailnet's SSH policy
+names. sensible never logs in through it. It takes over port 22 alone, so
+have sshd listen on a second port as well, and give that port in the host's
+`address`:
+
+```yaml
+# roles/sshd/role.yml
+sshd:
+  settings:
+    Port: [22, 2222]
+```
+
+```yaml
+# hosts.d/web1.yml
+web1:
+  address: web1.tailnet-name.ts.net:2222
+```
+
+sensible then reaches sshd itself over the tailnet, with its own key and the
+host's pinned host key, and Tailscale SSH keeps port 22 and its policy.
+
 On Arch, pacman leaves the package's `sshd_config` as a `.pacnew` when the
 installed one has been changed. Only the package's includes `sshd_config.d`,
 so sensible installs the `.pacnew` in its place.
