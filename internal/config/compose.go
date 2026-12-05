@@ -442,7 +442,7 @@ func (r *Repo) renderStack(
 		return Stack{}, err
 	}
 	s.Files = append(s.Files, compose)
-	env, err := c.renderEnv(e.env)
+	env, vars, err := c.renderEnv(e.env)
 	if err != nil {
 		return Stack{}, fmt.Errorf("compose.env: %w", err)
 	}
@@ -464,7 +464,7 @@ func (r *Repo) renderStack(
 		}
 		s.Files = append(s.Files, f)
 	}
-	if err := checkBindMounts(s, body); err != nil {
+	if err := checkBindMounts(s, body, vars); err != nil {
 		return Stack{}, fmt.Errorf("%s: %w", host.ComposeFile, err)
 	}
 	return s, nil
@@ -640,8 +640,11 @@ func (c *composeRenderer) checkProjectName(body ast.Node) error {
 
 // checkBindMounts rejects bind mounts of paths in the stacks directory
 // other than the stack's own files and the directories holding them, as
-// sensible removes anything else it finds there.
-func checkBindMounts(s Stack, body ast.Node) error {
+// sensible removes anything else it finds there. This covers services'
+// volumes and top-level volumes that bind a device. vars are compose.env's
+// values, which are filled in first; mounts using any other variable are
+// skipped, as they're only known once compose reads them.
+func checkBindMounts(s Stack, body ast.Node, vars map[string]string) error {
 	kept := map[string]bool{}
 	for _, f := range s.Files {
 		for p := f.Path; p != "."; p = filepath.Dir(p) {
@@ -650,58 +653,161 @@ func checkBindMounts(s Stack, body ast.Node) error {
 	}
 	for _, svc := range composeValues(composeValue(body, "services")) {
 		for _, v := range composeItems(composeValue(svc.Value, "volumes")) {
-			source, ok := bindSource(v)
-			// Variables are only known once compose reads them.
-			if !ok || strings.Contains(source, "$") {
+			written, source, ok := bindSource(v, vars)
+			if !ok {
 				continue
 			}
-			path := filepath.Clean(source)
-			if !filepath.IsAbs(path) {
-				path = filepath.Join(s.Dir(), path)
+			if err := checkBindMount(s, kept, "service "+keyString(svc.Key), written, source); err != nil {
+				return err
 			}
-			rel, err := filepath.Rel(s.Dir(), path)
-			switch {
-			case err == nil && rel != ".." && !strings.HasPrefix(rel, "../"):
-				if kept[rel] {
-					continue
-				}
-				return fmt.Errorf(
-					"service %s mounts %s, which isn't in stack %s's compose.files, so would be removed; mount a !volume instead",
-					keyString(svc.Key),
-					source,
-					s.Name,
-				)
-			case strings.HasPrefix(path, StacksDir+"/"):
-				return fmt.Errorf(
-					"service %s of stack %s mounts %s, which is in %s, so would be removed; mount a !volume instead",
-					keyString(svc.Key),
-					s.Name,
-					source,
-					StacksDir,
-				)
-			default:
-			}
+		}
+	}
+	for _, vol := range composeValues(composeValue(body, "volumes")) {
+		written, source, ok := bindDevice(vol.Value, vars)
+		if !ok {
+			continue
+		}
+		if err := checkBindMount(s, kept, "volume "+keyString(vol.Key), written, source); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
+// checkBindMount rejects a bind mount of source, which is relative to the
+// stack's directory, if sensible would remove it. what names what mounts
+// it, and written is source as written.
+func checkBindMount(s Stack, kept map[string]bool, what, written, source string) error {
+	if written != source {
+		written += " (" + source + ")"
+	}
+	path := filepath.Clean(source)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(s.Dir(), path)
+	}
+	rel, err := filepath.Rel(s.Dir(), path)
+	switch {
+	case err == nil && rel != ".." && !strings.HasPrefix(rel, "../"):
+		if kept[rel] {
+			return nil
+		}
+		return fmt.Errorf(
+			"%s mounts %s, which isn't in stack %s's compose.files, so would be removed; mount a !volume instead",
+			what,
+			written,
+			s.Name,
+		)
+	case strings.HasPrefix(path, StacksDir+"/"):
+		return fmt.Errorf(
+			"%s of stack %s mounts %s, which is in %s, so would be removed; mount a !volume instead",
+			what,
+			s.Name,
+			written,
+			StacksDir,
+		)
+	default:
+		return nil
+	}
+}
+
 // bindSource is the host path a service's volume mounts, if it's a bind
-// mount, in either the short or the long syntax.
-func bindSource(v ast.Node) (string, bool) {
+// mount, in either the short or the long syntax, as written and with vars
+// filled in.
+func bindSource(v ast.Node, vars map[string]string) (string, string, bool) {
 	if s, ok := untagged(v).(ast.ScalarNode); ok {
-		source, _, ok := strings.Cut(scalarValue(s), ":")
-		return source, ok && (strings.HasPrefix(source, ".") || strings.HasPrefix(source, "/"))
+		// Compose fills in variables before splitting the short syntax.
+		value, ok := interpolate(scalarValue(s), vars)
+		if !ok {
+			return "", "", false
+		}
+		source, _, ok := strings.Cut(value, ":")
+		if !ok || !(strings.HasPrefix(source, ".") || strings.HasPrefix(source, "/")) {
+			return "", "", false
+		}
+		written, _, _ := strings.Cut(scalarValue(s), ":")
+		if strings.Contains(written, "$") {
+			written = scalarValue(s)
+		}
+		return written, source, true
 	}
 	typ, ok := untagged(composeValue(v, "type")).(ast.ScalarNode)
 	if !ok || scalarValue(typ) != "bind" {
+		return "", "", false
+	}
+	return interpolatedScalar(composeValue(v, "source"), vars)
+}
+
+// bindDevice is the host path a top-level volume binds with the local
+// driver, as written and with vars filled in.
+func bindDevice(v ast.Node, vars map[string]string) (string, string, bool) {
+	if _, driver, ok := interpolatedScalar(composeValue(v, "driver"), vars); ok && driver != "local" {
+		return "", "", false
+	}
+	opts := composeValue(v, "driver_opts")
+	_, o, ok := interpolatedScalar(composeValue(opts, "o"), vars)
+	if !ok || !slices.ContainsFunc(strings.Split(o, ","), func(opt string) bool {
+		opt = strings.TrimSpace(opt)
+		return opt == "bind" || opt == "rbind"
+	}) {
+		return "", "", false
+	}
+	return interpolatedScalar(composeValue(opts, "device"), vars)
+}
+
+// interpolatedScalar is a scalar's value as written and with vars filled
+// in, if it's a scalar whose variables they all set.
+func interpolatedScalar(node ast.Node, vars map[string]string) (string, string, bool) {
+	s, ok := untagged(node).(ast.ScalarNode)
+	if !ok || isNull(untagged(node)) {
+		return "", "", false
+	}
+	value, ok := interpolate(scalarValue(s), vars)
+	return scalarValue(s), value, ok
+}
+
+// composeVariable matches the forms of compose's interpolation that
+// interpolate handles: $$, $VAR, ${VAR}, and ${VAR:-default} or
+// ${VAR-default} with a default that holds no variable.
+var composeVariable = regexp.MustCompile(
+	`\$(?:\$|([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?-)([^$}]*))?\})`,
+)
+
+// interpolate fills vars into s as compose would, returning false if s uses
+// a variable vars doesn't set, without a default, or any other form.
+func interpolate(s string, vars map[string]string) (string, bool) {
+	var b strings.Builder
+	last := 0
+	for _, m := range composeVariable.FindAllStringSubmatchIndex(s, -1) {
+		if strings.Contains(s[last:m[0]], "$") {
+			return "", false
+		}
+		b.WriteString(s[last:m[0]])
+		last = m[1]
+		group := func(i int) string {
+			if m[2*i] < 0 {
+				return ""
+			}
+			return s[m[2*i]:m[2*i+1]]
+		}
+		name := group(1) + group(2)
+		if name == "" {
+			b.WriteString("$")
+			continue
+		}
+		value, set := vars[name]
+		switch op := group(3); {
+		case op == "-" && !set, op == ":-" && value == "":
+			value = group(4)
+		case !set:
+			return "", false
+		}
+		b.WriteString(value)
+	}
+	if strings.Contains(s[last:], "$") {
 		return "", false
 	}
-	source, ok := untagged(composeValue(v, "source")).(ast.ScalarNode)
-	if !ok {
-		return "", false
-	}
-	return scalarValue(source), true
+	b.WriteString(s[last:])
+	return b.String(), true
 }
 
 // composeValues returns the values of a mapping, looking through any tags,
@@ -1033,9 +1139,11 @@ func checkMigrationCommands(section ast.Node) error {
 }
 
 // renderEnv writes compose.env as the stack's .env, returning nil if it sets
-// nothing. Values are single-quoted, which compose reads literally.
-func (c *composeRenderer) renderEnv(env ast.Node) (*StackFile, error) {
+// nothing, and the values it sets that aren't secret. Values are
+// single-quoted, which compose reads literally.
+func (c *composeRenderer) renderEnv(env ast.Node) (*StackFile, map[string]string, error) {
 	var lines, secrets []string
+	vars := map[string]string{}
 	allSecret := true
 	for _, mv := range mappingValues(env) {
 		name := keyString(mv.Key)
@@ -1043,14 +1151,14 @@ func (c *composeRenderer) renderEnv(env ast.Node) (*StackFile, error) {
 			continue
 		}
 		if name == "COMPOSE_PROJECT_NAME" {
-			return nil, nodeError(mv.Key, name+" can't be set, as the project is always named after the stack")
+			return nil, nil, nodeError(mv.Key, name+" can't be set, as the project is always named after the stack")
 		}
 		value, secret, err := c.envValue(mv.Value)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if strings.ContainsAny(value, "'\r\n") {
-			return nil, nodeError(
+			return nil, nil, nodeError(
 				mv.Value,
 				fmt.Sprintf("%s can't be written to %s, as it holds a single quote or line break", name, envFile),
 			)
@@ -1059,11 +1167,13 @@ func (c *composeRenderer) renderEnv(env ast.Node) (*StackFile, error) {
 		if secret {
 			secrets = append(secrets, value)
 		} else {
+			// Secrets are left out, as they'd show in errors.
+			vars[name] = value
 			allSecret = false
 		}
 	}
 	if len(lines) == 0 {
-		return nil, nil
+		return nil, vars, nil
 	}
 	slices.Sort(lines)
 	return &StackFile{
@@ -1072,7 +1182,7 @@ func (c *composeRenderer) renderEnv(env ast.Node) (*StackFile, error) {
 		Perms:   filePerms(Perms{}),
 		Secrets: secrets,
 		Hidden:  allSecret,
-	}, nil
+	}, vars, nil
 }
 
 // envValue is a compose.env value as written to .env, and whether it's

@@ -70,8 +70,11 @@ compose:
 ```
 
 Bind mounts of anything else under `/srv/compose`, such as `./data`, are
-rejected, as sensible removes what it doesn't put there. Volume directories
-nothing declares any more are warned about, and prune offers to remove them.
+rejected, as sensible removes what it doesn't put there. This includes named
+volumes that bind a device there. Variables from `compose.env` are filled in
+before the check, but mounts using other variables aren't checked. Volume
+directories nothing declares any more are warned about, and prune offers to
+remove them.
 
 ## Files and environment
 

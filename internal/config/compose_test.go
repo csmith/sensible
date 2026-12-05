@@ -241,6 +241,37 @@ func TestHostConfig_stackErrors(t *testing.T) {
 			"service a of stack web mounts ../other/data, which is in /srv/compose",
 		},
 		{
+			"bind mount from compose.env",
+			"services:\n  a:\n    volumes: [\"${DATA}:/x\"]\n",
+			map[string]string{"roles/web/role.yml": "compose:\n  env: {DATA: ./data}\n"},
+			"service a mounts ${DATA}:/x (./data), which isn't in stack web's compose.files",
+		},
+		{
+			"bind mount from a default",
+			"services:\n  a:\n    volumes: [\"${DATA:-./data}:/x\"]\n",
+			nil,
+			"service a mounts ${DATA:-./data}:/x (./data),",
+		},
+		{
+			"long-form bind mount from compose.env",
+			"services:\n  a:\n    volumes:\n      - {type: bind, source: $DIR/db, target: /x}\n",
+			map[string]string{"roles/web/role.yml": "compose:\n  env: {DIR: /srv/compose/other}\n"},
+			"service a of stack web mounts $DIR/db (/srv/compose/other/db), which is in /srv/compose",
+		},
+		{
+			"volume that binds",
+			"services: {}\nvolumes:\n  data:\n    driver_opts: {type: none, o: bind, device: ./data}\n",
+			nil,
+			"volume data mounts ./data, which isn't in stack web's compose.files",
+		},
+		{
+			"volume that binds from compose.env",
+			"services: {}\nvolumes:\n  data:\n    driver: local\n" +
+				"    driver_opts: {type: none, o: \"rbind,ro\", device: \"${DIR-.}/data\"}\n",
+			map[string]string{"roles/web/role.yml": "compose:\n  env: {DIR: /srv/compose/web}\n"},
+			"volume data mounts ${DIR-.}/data (/srv/compose/web/data),",
+		},
+		{
 			"COMPOSE_PROJECT_NAME",
 			"services: {}\n",
 			map[string]string{"roles/web/role.yml": "compose:\n  env:\n    COMPOSE_PROJECT_NAME: other\n"},
@@ -306,7 +337,7 @@ func TestHostConfig_bindMountsOfStackFiles(t *testing.T) {
 compose:
   files: [app.conf, conf, nested/site.conf]
   volumes: {data: }
-  env: {A: b}
+  env: {A: b, CONF: ./conf, EMPTY: ""}
 `,
 			"roles/web/app.conf":         "",
 			"roles/web/conf/sub/a.conf":  "",
@@ -325,9 +356,22 @@ compose:
       - /var/lib/x:/x
       - /srv/compose:/srv/compose:ro
       - ${DATA}:/d
+      - ${CONF}:/c
+      - ${UNSET:?unset}/x:/u
+      - ${EMPTY-./data}:/e
+      - $$HOME:/home
       - /anonymous
       - {type: volume, source: ./named, target: /n}
       - {type: bind, source: ./conf, target: /c}
+volumes:
+  named:
+  other:
+    driver: other
+    driver_opts: {o: bind, device: ./data}
+  db:
+    driver_opts: {type: nfs, o: addr=x, device: ./data}
+  conf:
+    driver_opts: {type: none, o: bind, device: $CONF}
 `,
 		},
 	).open(t).HostConfig("alpha", "debian")
@@ -2033,5 +2077,29 @@ func TestHostConfig_fileValueErrors(t *testing.T) {
 				assert.ErrorContains(t, err, tt.want)
 			},
 		)
+	}
+}
+
+func TestInterpolate(t *testing.T) {
+	vars := map[string]string{"A": "a", "EMPTY": ""}
+	tests := []struct {
+		in, want string
+		ok       bool
+	}{
+		{"./x", "./x", true},
+		{"$A/${A}", "a/a", true},
+		{"$A_B", "", false},
+		{"${EMPTY:-d}|${EMPTY-d}", "d|", true},
+		{"${UNSET:-d}|${UNSET-e}", "d|e", true},
+		{"$$A", "$A", true},
+		{"$UNSET", "", false},
+		{"${A:?x}", "", false},
+		{"${UNSET:-$A}", "", false},
+		{"${A", "", false},
+	}
+	for _, tt := range tests {
+		got, ok := interpolate(tt.in, vars)
+		assert.Equal(t, tt.ok, ok, tt.in)
+		assert.Equal(t, tt.want, got, tt.in)
 	}
 }
