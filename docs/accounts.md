@@ -107,6 +107,20 @@ web1:
 sensible then reaches sshd itself over the tailnet, with its own key and the
 host's pinned host key, and Tailscale SSH keeps port 22 and its policy.
 
+A new host that's only reachable over the tailnet needs the second port open
+before it's bootstrapped, as bootstrap connects to `address` too. Log in
+through Tailscale SSH and write the file sensible will manage:
+
+```sh
+printf 'Port 22\nPort 2222\n' > /etc/ssh/sshd_config.d/10-sensible-listen.conf
+systemctl reload ssh   # sshd on Arch
+# Where a socket starts sshd, as on Ubuntu, restart that instead:
+# systemctl daemon-reload && systemctl restart ssh.socket
+```
+
+Then bootstrap with `--user` as usual. The first apply replaces the file with
+its own, giving the same ports.
+
 On Arch, pacman leaves the package's `sshd_config` as a `.pacnew` when the
 installed one has been changed. Only the package's includes `sshd_config.d`,
 so sensible installs the `.pacnew` in its place.
