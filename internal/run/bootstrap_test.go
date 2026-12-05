@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -288,6 +289,37 @@ func TestBootstrapVerify_retriesRefusedConnectionsUntilTimeout(t *testing.T) {
 	err = b.verify(t.Context())
 	require.ErrorIs(t, err, syscall.ECONNREFUSED)
 	assert.GreaterOrEqual(t, time.Since(start), verifyTimeout)
+}
+
+func TestBootstrapVerify_retriesHandshakesCutOffUntilTimeout(t *testing.T) {
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	var accepted atomic.Int32
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			_ = conn.Close()
+		}
+	}()
+
+	timeout, interval := verifyTimeout, verifyRetryInterval
+	verifyTimeout, verifyRetryInterval = 300*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { verifyTimeout, verifyRetryInterval = timeout, interval })
+
+	creds, err := newCredentials("newbox")
+	require.NoError(t, err)
+	b := &bootstrapper{name: "newbox", address: l.Addr().String(), creds: creds, builds: newFakeBuilds(t)}
+
+	err = b.verify(t.Context())
+	// Closing may reach the client as an EOF or a reset, depending on timing.
+	require.Error(t, err)
+	assert.True(t, reloading(err), err)
+	assert.Greater(t, accepted.Load(), int32(1))
 }
 
 func TestNewCredentials(t *testing.T) {
