@@ -372,7 +372,8 @@ func (r *Repo) encryptSecret(plaintext string) (Secret, error) {
 // Rekey re-encrypts every secret in the configuration directory to
 // sensible.yml's recipients, decrypting them with identity, or with
 // CommandIdentity if it's nil. That's the !age values in YAML files, outside
-// roles' files directories, and .age files. Only the secrets' text changes.
+// roles' files directories, and .age files, whatever the names of the
+// directories in roles and partials. Only the secrets' text changes.
 // If any secret can't be re-encrypted, no file is changed. It returns the
 // files it rewrote, relative to dir.
 func Rekey(dir string, identity IdentitySource) ([]string, error) {
@@ -401,7 +402,11 @@ func Rekey(dir string, identity IdentitySource) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		if path != dir && strings.HasPrefix(d.Name(), ".") {
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		if path != dir && strings.HasPrefix(d.Name(), ".") && !inRoleOrPartial(rel) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -409,10 +414,6 @@ func Rekey(dir string, identity IdentitySource) ([]string, error) {
 		}
 		if !d.Type().IsRegular() {
 			return nil
-		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
 		}
 		var content []byte
 		var fileErrs []error
@@ -446,6 +447,13 @@ func Rekey(dir string, identity IdentitySource) ([]string, error) {
 		written = append(written, f.rel)
 	}
 	return written, nil
+}
+
+// inRoleOrPartial reports whether rel is inside a role's or partial's
+// directory, where sources can be hidden files.
+func inRoleOrPartial(rel string) bool {
+	parts := strings.Split(rel, string(filepath.Separator))
+	return len(parts) > 2 && (parts[0] == "roles" || parts[0] == "partials") && !strings.HasPrefix(parts[1], ".")
 }
 
 func (r *Repo) rekeyArmored(path string) ([]byte, []error) {

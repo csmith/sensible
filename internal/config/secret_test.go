@@ -34,10 +34,13 @@ func TestRekey_movesToAndFromHybridKeys(t *testing.T) {
 			"beta: {}\n",
 		"hosts.d/alpha.state.yml": "alpha:\n  generated:\n    app:\n      db: " +
 			encryptedYAML(t, "generated", oldID.Recipient(), "        "),
-		"roles/app/app.env.age": encryptedArmor(t, "A=1\n", oldID.Recipient()),
+		"roles/app/app.env.age":                   encryptedArmor(t, "A=1\n", oldID.Recipient()),
+		"roles/app/.env.age":                      encryptedArmor(t, "B=2\n", oldID.Recipient()),
+		"roles/app/files/halloy/.passwd/soju.age": encryptedArmor(t, "soju", oldID.Recipient()),
 		// Sources aren't configuration, so their !age values aren't sensible's.
 		"roles/app/files/other.yml": "x: " + encryptedYAML(t, "theirs", other.Recipient()) + "\n",
 		".git/config.yml":           "x: " + encryptedYAML(t, "theirs", other.Recipient()) + "\n",
+		".secrets/theirs.age":       encryptedArmor(t, "theirs", other.Recipient()),
 	}
 	for name, content := range files {
 		p := filepath.Join(dir, name)
@@ -47,19 +50,31 @@ func TestRekey_movesToAndFromHybridKeys(t *testing.T) {
 
 	written, err := Rekey(dir, func() (age.Identity, error) { return oldID, nil })
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{"hosts.d/hosts.yml", "hosts.d/alpha.state.yml", "roles/app/app.env.age"}, written)
+	assert.ElementsMatch(
+		t,
+		[]string{
+			"hosts.d/hosts.yml",
+			"hosts.d/alpha.state.yml",
+			"roles/app/app.env.age",
+			"roles/app/.env.age",
+			"roles/app/files/halloy/.passwd/soju.age",
+		},
+		written,
+	)
 
 	plaintexts := map[string][]string{
-		"hosts.d/hosts.yml":       {"hunter2", "first", "first"},
-		"hosts.d/alpha.state.yml": {"generated"},
-		"roles/app/app.env.age":   {"A=1\n"},
+		"hosts.d/hosts.yml":                       {"hunter2", "first", "first"},
+		"hosts.d/alpha.state.yml":                 {"generated"},
+		"roles/app/app.env.age":                   {"A=1\n"},
+		"roles/app/.env.age":                      {"B=2\n"},
+		"roles/app/files/halloy/.passwd/soju.age": {"soju"},
 	}
 	for name, want := range plaintexts {
 		content := readFile(t, dir, name)
 		assert.Equal(t, withoutArmor(files[name]), withoutArmor(content), name)
 		assert.Equal(t, want, decryptAll(t, content, pqID), name)
 	}
-	for _, name := range []string{"roles/app/files/other.yml", ".git/config.yml"} {
+	for _, name := range []string{"roles/app/files/other.yml", ".git/config.yml", ".secrets/theirs.age"} {
 		assert.Equal(t, files[name], readFile(t, dir, name), name)
 	}
 
