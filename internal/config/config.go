@@ -1174,6 +1174,8 @@ type DNSSettings struct {
 	// "{host}" in their content replaced by the host's dns_name. Empty leaves
 	// vhosts' DNS alone.
 	Vhosts []VhostRecord `yaml:"vhosts"`
+	// SSHFP gives each host with a dns_name SSHFP records for its host keys.
+	SSHFP bool `yaml:"sshfp"`
 }
 
 type VhostRecord struct {
@@ -1189,7 +1191,7 @@ type MyDNSHostSettings struct {
 func (s DNSSettings) check() error {
 	switch s.Provider {
 	case "":
-		if len(s.Vhosts) > 0 || !s.MyDNSHost.AuthUser.IsZero() || !s.MyDNSHost.AuthKey.IsZero() {
+		if len(s.Vhosts) > 0 || s.SSHFP || !s.MyDNSHost.AuthUser.IsZero() || !s.MyDNSHost.AuthKey.IsZero() {
 			return errors.New("dns.provider isn't set")
 		}
 	case "mydnshost":

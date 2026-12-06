@@ -171,7 +171,7 @@ func (h *hostRun) moveHostKey(ctx context.Context, out *renderer, builds Builds)
 		if err != nil {
 			return fmt.Errorf("reading the managed host key: %w", err)
 		}
-		return h.hostKey.move(ctx,
+		err = h.hostKey.move(ctx,
 			h.agent,
 			pinnedTo(h.transport, key),
 			builds,
@@ -179,6 +179,10 @@ func (h *hostRun) moveHostKey(ctx context.Context, out *renderer, builds Builds)
 			nil,
 			func(step string) { out.applyStep(h, step) },
 		)
+		if err == nil {
+			h.movedTo = key
+		}
+		return err
 	}()
 	if err != nil {
 		h.failed = true

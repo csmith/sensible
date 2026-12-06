@@ -10,6 +10,7 @@
   and `sensible repin` moves existing hosts to one
 - `sshd.manage_host_key` replaces the installer's host keys with a single
   P-384 key sensible generates, and `sensible repin --new-key` replaces it
+- `dns.sshfp` publishes SSHFP records for each host's keys
 
 ### Other changes
 

@@ -2,6 +2,7 @@ package run
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -9,7 +10,11 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/crypto/ssh"
+
 	"chameth.com/sensible/internal/config"
+	"chameth.com/sensible/internal/features"
+	"chameth.com/sensible/internal/host"
 )
 
 // dnsProvider is an account with a DNS provider.
@@ -70,6 +75,8 @@ type dnsPlan struct {
 type dnsStateChange struct {
 	remember map[string][]string
 	forget   []string
+	// drop maps names to the types to stop remembering at them.
+	drop map[string][]string
 }
 
 // managedName is a name whose records of the given types sensible sets. A type
@@ -80,6 +87,9 @@ type managedName struct {
 	// vhost names are left alone, with a warning, if the account can't
 	// change their domain.
 	vhost bool
+	// dropped are types with no values that sensible stops managing at the
+	// name once they're removed.
+	dropped []string
 	// retired names are no longer declared anywhere, so have every type
 	// sensible managed at them removed. Like vhosts, they're left alone with
 	// a warning if the account can't change their domain.
@@ -91,13 +101,13 @@ type managedName struct {
 var vhostTypes = []string{"A", "AAAA", "CNAME"}
 
 // managedNames are the names to manage for the hosts whose facts came back:
-// each host's own name with its A and AAAA records, and the vhosts it
-// serves, with the records for every host serving them. Addresses from facts
-// are only used if they're valid, as a compromised host could report
-// anything. They also include the retired names.
-func (r *Runner) managedNames(runs []*hostRun) ([]managedName, []string) {
-	var names []managedName
-	var warnings []string
+// each host's own name with its A and AAAA records, and SSHFP records with
+// dns.sshfp, and the vhosts it serves, with the records for every host
+// serving them. Addresses from facts are only used if they're valid, as a
+// compromised host could report anything. They also include the retired
+// names. afterMove are the hosts whose SSHFP records wait until their pin
+// has moved to a new host key.
+func (r *Runner) managedNames(runs []*hostRun) (names []managedName, warnings []string, afterMove []*hostRun) {
 	running := map[string]bool{}
 	for _, h := range runs {
 		if h.agent == nil {
@@ -122,15 +132,94 @@ func (r *Runner) managedNames(runs []*hostRun) ([]managedName, []string) {
 				)
 			}
 		}
+		n := managedName{fqdn: h.dnsName, types: types}
+		switch {
+		case r.DNSSettings.SSHFP && h.moving():
+			afterMove = append(afterMove, h)
+			warnings = append(
+				warnings,
+				fmt.Sprintf("SSHFP records for %s are planned once %s's host key has moved", h.dnsName, h.name),
+			)
+		case r.DNSSettings.SSHFP:
+			// A host that reported no keys keeps the records it has.
+			if values := sshfpRecords(offeredHostKeys(h.facts, h.hostKeys)); len(values) > 0 {
+				types["SSHFP"] = values
+			}
+		case slices.Contains(r.DNSState[normaliseDomain(h.dnsName)], "SSHFP"):
+			types["SSHFP"] = nil
+			n.dropped = []string{"SSHFP"}
+		}
 		if len(types) > 0 {
-			names = append(names, managedName{fqdn: h.dnsName, types: types})
+			names = append(names, n)
 		}
 	}
 
 	vhosts, vhostWarnings := r.vhostNames(running)
 	names = append(names, vhosts...)
 	retired, retiredWarnings := r.retiredNames()
-	return append(names, retired...), slices.Concat(warnings, vhostWarnings, retiredWarnings)
+	return append(names, retired...), slices.Concat(warnings, vhostWarnings, retiredWarnings), afterMove
+}
+
+// offeredHostKeys are the keys sshd offers on a host with these facts and
+// pins: the managed key alone once it's pinned, as sshd is then told to offer
+// only it, and otherwise the keys where sshd's defaults go.
+func offeredHostKeys(facts host.Facts, pinned []config.HostKey) []ssh.PublicKey {
+	if hostKeyPin(pinned, facts.ManagedHostKey) != features.HostKeyUnpinned {
+		key, _ := parseHostKey(facts.ManagedHostKey)
+		return []ssh.PublicKey{key}
+	}
+	var keys []ssh.PublicKey
+	for _, line := range facts.HostKeys {
+		if key, err := parseHostKey(line); err == nil {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// sshfpAlgorithms are the SSHFP algorithm numbers of the key types that have
+// one.
+var sshfpAlgorithms = map[string]int{
+	ssh.KeyAlgoRSA:      1,
+	ssh.KeyAlgoDSA:      2,
+	ssh.KeyAlgoECDSA256: 3,
+	ssh.KeyAlgoECDSA384: 3,
+	ssh.KeyAlgoECDSA521: 3,
+	ssh.KeyAlgoED25519:  4,
+}
+
+// sshfpRecords are the SSHFP records for keys, with SHA-256 fingerprints.
+// Keys of types SSHFP has no number for are left out.
+func sshfpRecords(keys []ssh.PublicKey) []string {
+	var records []string
+	for _, key := range keys {
+		alg, ok := sshfpAlgorithms[key.Type()]
+		if !ok {
+			continue
+		}
+		records = append(records, fmt.Sprintf("%d 2 %x", alg, sha256.Sum256(key.Marshal())))
+	}
+	return records
+}
+
+// sshfpAfterMove are the SSHFP records for the hosts in afterMove whose pin
+// moved to a new host key.
+func sshfpAfterMove(afterMove []*hostRun) []managedName {
+	var names []managedName
+	for _, h := range afterMove {
+		if h.movedTo != nil {
+			names = append(
+				names,
+				managedName{
+					fqdn: h.dnsName,
+					types: map[string][]string{
+						"SSHFP": sshfpRecords([]ssh.PublicKey{h.movedTo}),
+					},
+				},
+			)
+		}
+	}
+	return names
 }
 
 // retiredNames are the names sensible has set records for that no host in
@@ -266,9 +355,20 @@ func (n managedName) stateChange() dnsStateChange {
 			forget: []string{fqdn},
 		}
 	}
-	return dnsStateChange{
-		remember: map[string][]string{fqdn: slices.Collect(maps.Keys(n.types))},
+	c := dnsStateChange{
+		remember: map[string][]string{
+			fqdn: {},
+		},
 	}
+	for t := range n.types {
+		if !slices.Contains(n.dropped, t) {
+			c.remember[fqdn] = append(c.remember[fqdn], t)
+		}
+	}
+	if len(n.dropped) > 0 {
+		c.drop = map[string][]string{fqdn: n.dropped}
+	}
+	return c
 }
 
 func (c *dnsStateChange) add(o dnsStateChange) {
@@ -279,6 +379,12 @@ func (c *dnsStateChange) add(o dnsStateChange) {
 		c.remember[name] = append(c.remember[name], types...)
 	}
 	c.forget = append(c.forget, o.forget...)
+	for name, types := range o.drop {
+		if c.drop == nil {
+			c.drop = map[string][]string{}
+		}
+		c.drop[name] = append(c.drop[name], types...)
+	}
 }
 
 // recordDNS saves the DNS state with change made to it. A name being
@@ -301,6 +407,12 @@ func (r *Runner) recordDNS(change dnsStateChange) error {
 		slices.Sort(merged)
 		state[name] = merged
 	}
+	for name, types := range change.drop {
+		state[name] = slices.DeleteFunc(
+			slices.Clone(state[name]),
+			func(t string) bool { return slices.Contains(types, strings.ToUpper(t)) },
+		)
+	}
 	for _, name := range change.forget {
 		delete(state, name)
 	}
@@ -314,8 +426,10 @@ func (r *Runner) recordDNS(change dnsStateChange) error {
 	return nil
 }
 
-func (r *Runner) dnsStep(p dnsPlan) crossHostStep {
-	changes := 0
+// dnsStep applies p, then plans and applies the SSHFP records of the hosts
+// in afterMove whose pins have moved.
+func (r *Runner) dnsStep(p dnsPlan, afterMove []*hostRun) crossHostStep {
+	changes := len(afterMove)
 	for _, c := range p.changes {
 		changes += len(c.diffs)
 	}
@@ -324,22 +438,35 @@ func (r *Runner) dnsStep(p dnsPlan) crossHostStep {
 		changes: changes,
 		apply: func(ctx context.Context, out *renderer) bool {
 			out.section("Applying DNS changes")
-			ok := true
-			var applied dnsStateChange
-			for _, c := range p.changes {
-				err := out.dnsApply(c, func() error { return c.apply(ctx) })
-				if err == nil {
-					applied.add(c.state)
+			ok := r.applyDNS(ctx, out, p.changes)
+			if names := sshfpAfterMove(afterMove); len(names) > 0 {
+				later := r.planDNS(ctx, names, nil)
+				for _, err := range later.errs {
+					out.item(out.p.failure(err.Error())...)
+					ok = false
 				}
-				ok = ok && err == nil
-			}
-			if err := r.recordDNS(applied); err != nil {
-				out.line(indentItems(out.p.failure("saving DNS state: " + err.Error()))...)
-				ok = false
+				ok = r.applyDNS(ctx, out, later.changes) && ok
 			}
 			return ok
 		},
 	}
+}
+
+func (r *Runner) applyDNS(ctx context.Context, out *renderer, changes []*dnsChange) bool {
+	ok := true
+	var applied dnsStateChange
+	for _, c := range changes {
+		err := out.dnsApply(c, func() error { return c.apply(ctx) })
+		if err == nil {
+			applied.add(c.state)
+		}
+		ok = ok && err == nil
+	}
+	if err := r.recordDNS(applied); err != nil {
+		out.line(indentItems(out.p.failure("saving DNS state: " + err.Error()))...)
+		ok = false
+	}
+	return ok
 }
 
 func dnsAddress(rtype, fact string) (string, bool) {
@@ -586,6 +713,8 @@ func normaliseContent(rtype, content string) string {
 		}
 	case "CNAME", "RRCLONE":
 		return strings.TrimSuffix(strings.ToLower(strings.Join(strings.Fields(content), " ")), ".")
+	case "SSHFP":
+		return strings.ToLower(strings.Join(strings.Fields(content), " "))
 	default:
 	}
 	return content

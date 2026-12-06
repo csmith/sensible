@@ -135,7 +135,7 @@ func readFacts(file string) (map[string]host.Facts, error) {
 // decrypted.
 func previewTarget(repo *config.Repo, name string) target {
 	entry := repo.Inventory().Hosts[name]
-	t := target{name: name, dnsName: entry.DNSName}
+	t := target{name: name, dnsName: entry.DNSName, hostKeys: entry.HostKeys}
 	if entry.SSHKey.IsZero() {
 		t.err = fmt.Errorf("no credentials; run `sensible bootstrap %s`", name)
 		return t

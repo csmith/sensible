@@ -107,7 +107,8 @@ next apply finishes the move.
 
 `sensible repin --new-key web1` replaces the key with a fresh one, moving the
 pin in the same way. A run that stops part way can be run again, and picks up
-the key it had generated.
+the key it had generated. The host's [SSHFP records](dns.md#ssh-host-keys)
+follow at the next apply.
 
 Turning the setting off leaves sshd offering the key it has, as it's the one
 pinned and the installer's keys are gone.

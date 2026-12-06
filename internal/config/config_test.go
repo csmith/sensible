@@ -836,6 +836,11 @@ func TestOpen(t *testing.T) {
 			"sensible.yml: dns.provider isn't set",
 		},
 		{
+			"SSHFP without a provider",
+			map[string]string{"sensible.yml": "dns:\n  sshfp: true\n"},
+			"sensible.yml: dns.provider isn't set",
+		},
+		{
 			"unknown DNS provider",
 			map[string]string{"sensible.yml": "dns:\n  provider: nope\n"},
 			`unknown provider "nope"`,

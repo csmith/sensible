@@ -29,6 +29,26 @@ web1:
   dns_name: web1.example.com
 ```
 
+## SSH host keys
+
+With `sshfp: true`, a host with a `dns_name` also gets an SSHFP record, with a
+SHA-256 fingerprint, for each host key its sshd offers, and any other SSHFP
+records at its name are removed. Keys of a type SSHFP has no number for are
+left out. SSH clients only trust these records when the zone is signed with
+DNSSEC.
+
+```yaml
+# sensible.yml
+dns:
+  provider: mydnshost
+  sshfp: true
+```
+
+When an apply moves a host to the key `sshd.manage_host_key` gives it, its
+records are planned and applied once the move has worked. `sensible repin
+--new-key` doesn't change DNS, so the next apply brings the records in line.
+Turning the setting off removes the records sensible made.
+
 ## Virtual hosts
 
 A role marks the domain names that a host serves with `!vhost`, in its files, its

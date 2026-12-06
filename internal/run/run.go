@@ -263,7 +263,9 @@ type target struct {
 	name        string
 	dnsName     string
 	sensibleKey string
-	transport   Transport
+	// hostKeys are the host's pinned host keys.
+	hostKeys  []config.HostKey
+	transport Transport
 	// fallback has the pending credentials, tried if transport's are rejected.
 	fallback *fallback
 	err      error
@@ -284,7 +286,7 @@ var savingCredentials sync.Mutex
 
 func newTarget(repo *config.Repo, name string) target {
 	entry := repo.Inventory().Hosts[name]
-	t := target{name: name, dnsName: entry.DNSName}
+	t := target{name: name, dnsName: entry.DNSName, hostKeys: entry.HostKeys}
 	address := hostAddress(name, entry)
 	if address == "" {
 		t.err = errors.New("no address")
@@ -473,6 +475,8 @@ type hostRun struct {
 	oidc          oidcRecords
 	remoteSources map[string]string
 	hostKey       *hostKeyMove
+	// movedTo is the managed host key the host's pin moved to in this run.
+	movedTo ssh.PublicKey
 	// overwrite maps the path of each file whose changes on the host are to
 	// be overwritten to the SHA-256 of what it held.
 	overwrite map[string]string
@@ -515,7 +519,8 @@ func (r *Runner) Execute(ctx context.Context, targets []target, yes bool) error 
 		r.askAboutRemoteChanges(runs, out)
 	}
 	var dns dnsPlan
-	if names, warnings := r.managedNames(runs); len(names) > 0 || len(warnings) > 0 {
+	names, warnings, afterMove := r.managedNames(runs)
+	if len(names) > 0 || len(warnings) > 0 {
 		t := out.beginSection("Resolving DNS changes")
 		dns = r.planDNS(ctx, names, warnings)
 		out.finish(t, out.dnsLines(dns)...)
@@ -532,7 +537,7 @@ func (r *Runner) Execute(ctx context.Context, targets []target, yes bool) error 
 
 	failed := len(dns.errs) > 0 || len(oidc.errs) > 0 || anyFailed(runs)
 	steps := slices.DeleteFunc(
-		[]crossHostStep{r.dnsStep(dns), oidc.step()},
+		[]crossHostStep{r.dnsStep(dns, afterMove), oidc.step()},
 		func(s crossHostStep) bool { return s.changes == 0 },
 	)
 	s := summarise(runs, steps)

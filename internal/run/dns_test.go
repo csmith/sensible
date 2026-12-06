@@ -341,7 +341,7 @@ func TestManagedNames_vhosts(t *testing.T) {
 		},
 	}
 
-	names, warnings := r.managedNames(runs)
+	names, warnings, _ := r.managedNames(runs)
 
 	owned := func(rrclone ...string) map[string][]string {
 		return map[string][]string{"A": nil, "AAAA": nil, "CNAME": nil, "RRCLONE": rrclone}
@@ -365,7 +365,7 @@ func TestManagedNames_vhosts(t *testing.T) {
 	assert.Equal(t, []string{"smarts serves vhosts but has no dns_name"}, warnings)
 
 	r.DNSSettings.Vhosts = nil
-	names, warnings = r.managedNames(runs)
+	names, warnings, _ = r.managedNames(runs)
 	assert.Empty(t, names)
 	assert.Empty(t, warnings)
 }
@@ -385,7 +385,7 @@ func TestManagedNames_retiresNamesNothingDeclares(t *testing.T) {
 		},
 	}
 
-	names, _ := r.managedNames([]*hostRun{
+	names, _, _ := r.managedNames([]*hostRun{
 		{
 			name:  "acidburn",
 			agent: &agent{},
@@ -410,7 +410,7 @@ func TestManagedNames_retiresNamesNothingDeclares(t *testing.T) {
 	)
 
 	r.DNSSettings.Provider = ""
-	names, _ = r.managedNames(nil)
+	names, _, _ = r.managedNames(nil)
 	assert.Empty(t, names)
 }
 
