@@ -117,6 +117,7 @@ _sensible() {
             if [[ $cur == -* ]]; then
                 [[ $cmd == apply ]] && COMPREPLY=($(compgen -W '--yes --update-packages' -- "$cur"))
                 [[ $cmd == render ]] && COMPREPLY=($(compgen -W '--facts --json' -- "$cur"))
+                [[ $cmd == repin ]] && COMPREPLY=($(compgen -W '--new-key' -- "$cur"))
             else
                 COMPREPLY=($(compgen -W "$(_sensible_hosts "$config")" -- "$cur"))
             fi

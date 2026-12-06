@@ -72,7 +72,12 @@ _sensible() {
             '--update-packages[bring packages up to date first]' \
             '*:host:_sensible_hosts' && ret=0
           ;;
-        facts|prune|repin)
+        repin)
+          _arguments \
+            '--new-key[replace the managed host key with a fresh one]' \
+            '*:host:_sensible_hosts' && ret=0
+          ;;
+        facts|prune)
           _arguments '*:host:_sensible_hosts' && ret=0
           ;;
         render)

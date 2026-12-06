@@ -81,7 +81,17 @@ func loginMessages(h Host) ([]host.Resource, error) {
 	}, nil
 }
 
-var sshdValidate = []string{"sshd", "-t", "-f", "%s"}
+// sshdValidate checks an sshd config file on its own. sshd -t needs a host
+// key, and a host whose sshd has only its managed key lacks the default
+// ones it would look for, so it's given that one when there is one.
+var sshdValidate = []string{
+	"sh",
+	"-c",
+	`if [ -e "$2" ]; then exec sshd -t -f "$1" -o HostKey="$2"; fi; exec sshd -t -f "$1"`,
+	"sh",
+	"%s",
+	host.ManagedHostKeyPath,
+}
 
 func sshdService(h Host) string {
 	if h.Facts.OSFamily == debian {
@@ -130,39 +140,24 @@ func sshd(h Host) ([]host.Resource, error) {
 	}
 	svc := sshdService(h)
 	reload := host.ServiceAction{Name: svc, Action: "reload"}
-
-	var lines, listen []string
-	for _, k := range slices.Sorted(maps.Keys(c.Settings)) {
-		values := c.Settings[k]
-		if len(values) > 1 && !slices.Contains(sshdRepeatableSettings, strings.ToLower(k)) {
-			return nil, fmt.Errorf("sshd.settings.%s takes one value, as sshd ignores all but the first", k)
-		}
-		if err := sshdAdmitsSensible(k, values); err != nil {
-			return nil, err
-		}
-		for _, v := range values {
-			if slices.Contains(sshdListenSettings, strings.ToLower(k)) {
-				listen = append(listen, k+" "+v)
-			} else {
-				lines = append(lines, k+" "+v)
-			}
-		}
+	lines, listen, err := sshdLines(h)
+	if err != nil {
+		return nil, err
 	}
 
 	rs := []host.Resource{
 		host.Package{Name: sshdPackage(h)},
+	}
+	if c.ManageHostKey {
+		// Before the drop-in, which sshd -t can only check once the key exists.
+		rs = append(rs, generateHostKey(host.ManagedHostKeyPath, "generate sshd's host key"))
+	}
+	rs = append(
+		rs,
 		// sshd uses the first value it finds for each setting, and the
 		// distributions' sshd_config includes sshd_config.d before setting
 		// anything itself.
-		host.File{
-			Path:     sshdDropIn,
-			Content:  managedLines(lines),
-			Owner:    "root",
-			Group:    "root",
-			Mode:     0o644,
-			Validate: sshdValidate,
-			Notify:   host.ResourceList{reload},
-		},
+		sshdDropInFile(lines, host.ResourceList{reload}),
 		host.File{
 			Path:     sshdListenDropIn,
 			Content:  managedLines(listen),
@@ -172,7 +167,7 @@ func sshd(h Host) ([]host.Resource, error) {
 			Validate: sshdValidate,
 			Notify:   host.ResourceList{reload, sshdSocketRestart(h)},
 		},
-	}
+	)
 	if h.Facts.OSFamily == archLinux {
 		// pacman leaves the package's sshd_config as a .pacnew when the
 		// installed one has been changed, and only the package's includes
@@ -199,6 +194,18 @@ func sshd(h Host) ([]host.Resource, error) {
 			},
 		)
 	}
+	if c.ManageHostKey {
+		// Only once a connection has been checked against the managed key
+		// alone, which is when it's the only one pinned.
+		if h.HostKeyPin == HostKeyPinnedAlone {
+			rs = append(rs, removeOtherHostKeys())
+		}
+		// Arch's unit makes the default keys at boot whenever one is missing.
+		// Debian's packages make only those sshd's config names.
+		if h.Facts.OSFamily == archLinux {
+			rs = append(rs, host.Service{Name: "sshdgenkeys", Masked: true})
+		}
+	}
 	rs = append(rs, host.Service{Name: svc, Enabled: true})
 
 	for _, name := range slices.Sorted(maps.Keys(c.AuthorizedKeys)) {
@@ -214,6 +221,162 @@ func sshd(h Host) ([]host.Resource, error) {
 		)
 	}
 	return rs, nil
+}
+
+// sshdLines are the lines of the sshd drop-ins: lines for the main one, and
+// listen for the one that says where sshd listens.
+func sshdLines(h Host) (lines, listen []string, err error) {
+	c := h.Config.SSHD
+	for _, k := range slices.Sorted(maps.Keys(c.Settings)) {
+		values := c.Settings[k]
+		if len(values) > 1 && !slices.Contains(sshdRepeatableSettings, strings.ToLower(k)) {
+			return nil, nil, fmt.Errorf("sshd.settings.%s takes one value, as sshd ignores all but the first", k)
+		}
+		if c.ManageHostKey && strings.EqualFold(k, "hostkey") {
+			return nil, nil, fmt.Errorf(
+				"sshd.settings.%s can't be set with sshd.manage_host_key, which chooses the host key",
+				k,
+			)
+		}
+		if err := sshdAdmitsSensible(k, values); err != nil {
+			return nil, nil, err
+		}
+		for _, v := range values {
+			if slices.Contains(sshdListenSettings, strings.ToLower(k)) {
+				listen = append(listen, k+" "+v)
+			} else {
+				lines = append(lines, k+" "+v)
+			}
+		}
+	}
+	// sshd offers the defaults only when no HostKey is given, so the managed
+	// key is given once it's pinned, and then it's the only one offered.
+	// That stays so when the setting is turned off, as the defaults are gone.
+	if h.HostKeyPin != HostKeyUnpinned {
+		lines = append(lines, "HostKey "+host.ManagedHostKeyPath)
+	}
+	return lines, listen, nil
+}
+
+func sshdDropInFile(lines []string, notify host.ResourceList) host.File {
+	return host.File{
+		Path:     sshdDropIn,
+		Content:  managedLines(lines),
+		Owner:    "root",
+		Group:    "root",
+		Mode:     0o644,
+		Validate: sshdValidate,
+		Notify:   notify,
+	}
+}
+
+// HostKeyPin is how a host's host_keys pin its managed host key.
+type HostKeyPin int
+
+const (
+	// HostKeyUnpinned is a host whose managed key, if it has one yet, isn't
+	// pinned.
+	HostKeyUnpinned HostKeyPin = iota
+	// HostKeyPinned is a host whose managed key is pinned alongside others.
+	HostKeyPinned
+	// HostKeyPinnedAlone is a host whose managed key is the only one pinned.
+	HostKeyPinnedAlone
+)
+
+// HostKeySwitch makes sshd offer only the host's managed key, which must be
+// pinned first. It's the sshd drop-in that HostKeyPinned gives, and a reload.
+func HostKeySwitch(h Host) (host.ResourceList, error) {
+	if h.Config.SSHD == nil || !h.Config.SSHD.ManageHostKey {
+		return nil, fmt.Errorf("host %s doesn't set sshd.manage_host_key", h.Name)
+	}
+	h.HostKeyPin = HostKeyPinned
+	lines, _, err := sshdLines(h)
+	if err != nil {
+		return nil, err
+	}
+	return host.ResourceList{
+		sshdDropInFile(lines, nil),
+		host.ServiceAction{Name: sshdService(h), Action: "reload"},
+	}, nil
+}
+
+// HostKeyCleanup removes the host keys other than the managed one, once
+// it's the only one pinned.
+func HostKeyCleanup() host.ResourceList {
+	return host.ResourceList{removeOtherHostKeys()}
+}
+
+// NextHostKey generates the key that replaces the managed one.
+func NextHostKey() host.Resource {
+	return generateHostKey(host.NextHostKeyPath, "generate sshd's next host key")
+}
+
+// InstallNextHostKey puts the next key in the managed one's place, once it's
+// pinned. sshd takes it up when it's next reloaded.
+func InstallNextHostKey() host.Resource {
+	return host.Command{
+		Name: "install sshd's next host key",
+		CheckArgv: []string{
+			"test",
+			"!",
+			"-e",
+			host.NextHostKeyPath + ".pub",
+		},
+		ApplyArgv: []string{
+			"sh",
+			"-c",
+			`set -eu; if [ -e "$1" ]; then mv -f "$1" "$2"; fi; mv -f "$1.pub" "$2.pub"`,
+			"sh",
+			host.NextHostKeyPath,
+			host.ManagedHostKeyPath,
+		},
+	}
+}
+
+// generateHostKey makes an sshd host key at path, ECDSA P-384 like
+// sensible's other SSH keys, unless there's one already.
+func generateHostKey(path, name string) host.Command {
+	return host.Command{
+		Name: name,
+		CheckArgv: []string{
+			"sh",
+			"-c",
+			`test -s "$1" && test -s "$1.pub"`,
+			"sh",
+			path,
+		},
+		ApplyArgv: []string{
+			"sh",
+			"-c",
+			`set -eu; rm -f "$1" "$1.pub"; ssh-keygen -q -t ecdsa -b 384 -N '' -C '' -f "$1"`,
+			"sh",
+			path,
+		},
+	}
+}
+
+// removeOtherHostKeys removes every key in /etc/ssh where sshd's defaults
+// go, other than the managed one.
+func removeOtherHostKeys() host.Command {
+	script := func(action string) []string {
+		return []string{
+			"sh",
+			"-c",
+			`for f in /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub; do
+	case "$f" in
+	"$1" | "$1.pub") ;;
+	*) if [ -e "$f" ]; then ` + action + `; fi ;;
+	esac
+done`,
+			"sh",
+			host.ManagedHostKeyPath,
+		}
+	}
+	return host.Command{
+		Name:      "remove sshd's other host keys",
+		CheckArgv: script("exit 1"),
+		ApplyArgv: script(`rm -f "$f"`),
+	}
 }
 
 // sshdAdmitsSensible rejects an access list that would shut the sensible

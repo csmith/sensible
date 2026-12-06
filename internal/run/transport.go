@@ -18,6 +18,8 @@ import (
 	"chameth.com/sensible/internal/features"
 )
 
+var errUnknownHostKey = errors.New("isn't in its host_keys")
+
 var errCredentialsRejected = errors.New(
 	"credentials rejected; bootstrap again with --rotate --user and another account",
 )
@@ -121,7 +123,7 @@ func checkHostKey(name string, known []config.HostKey) ssh.HostKeyCallback {
 				return nil
 			}
 		}
-		return fmt.Errorf("%s host key %s %s isn't in its host_keys", name, key.Type(), ssh.FingerprintSHA256(key))
+		return fmt.Errorf("%s host key %s %w", name, describeKey(key), errUnknownHostKey)
 	}
 }
 

@@ -83,6 +83,35 @@ written as its own line. These are `Port`, `ListenAddress`, `AcceptEnv`,
 `HostCertificate` and `Subsystem`. Lists from several roles are combined. Any
 other setting takes one value, as sshd ignores all but the first.
 
+### Host key
+
+`manage_host_key: true` gives sshd a single host key that sensible generates
+on the host, in place of the ones the installer made. It's ECDSA P-384, like
+sensible's other SSH keys, and its private half never leaves the host. It
+can't be combined with a `HostKey` setting.
+
+```yaml
+# roles/sshd/role.yml
+sshd:
+  manage_host_key: true
+```
+
+The next apply generates the key at `/etc/ssh/ssh_host_sensible_key` and
+moves the host's pin to it the way `repin` moves a pin: the new key is pinned
+beside the old, sshd is switched to offer only it, and the old pin goes once
+a connection checked against the new key alone works. Then the installer's
+keys, the other `ssh_host_*_key` files in `/etc/ssh`, are removed. Arch's
+`sshdgenkeys` unit, which would make them again at boot, is masked. A run
+that stops part way leaves the host reachable with what's pinned, and the
+next apply finishes the move.
+
+`sensible repin --new-key web1` replaces the key with a fresh one, moving the
+pin in the same way. A run that stops part way can be run again, and picks up
+the key it had generated.
+
+Turning the setting off leaves sshd offering the key it has, as it's the one
+pinned and the installer's keys are gone.
+
 ### Over Tailscale SSH
 
 With Tailscale SSH on, tailscaled answers port 22 on the host's tailnet

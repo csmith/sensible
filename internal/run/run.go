@@ -92,18 +92,22 @@ func compiler(repo *config.Repo) func(target, host.Facts) (compiled, error) {
 		if err != nil {
 			return compiled{}, err
 		}
-		resources, err := features.Resources(
-			features.Host{
-				Name:        t.name,
-				Config:      cfg,
-				Facts:       facts,
-				SensibleKey: t.sensibleKey,
-			},
-		)
+		pinned := repo.Inventory().Hosts[t.name].HostKeys
+		fh := features.Host{
+			Name:        t.name,
+			Config:      cfg,
+			Facts:       facts,
+			SensibleKey: t.sensibleKey,
+			HostKeyPin:  hostKeyPin(pinned, facts.ManagedHostKey),
+		}
+		resources, err := features.Resources(fh)
 		if err != nil {
 			return compiled{}, err
 		}
 		c := compiled{resources: resources}
+		if c.hostKey, err = newHostKeyMove(repo, fh, pinned); err != nil {
+			return compiled{}, err
+		}
 		err = c.phase(
 			cfg,
 			func(roles []string) (host.ResourceList, error) {
@@ -112,7 +116,13 @@ func compiler(repo *config.Repo) func(target, host.Facts) (compiled, error) {
 					return nil, err
 				}
 				return features.Resources(
-					features.Host{Name: t.name, Config: some, Facts: facts, SensibleKey: t.sensibleKey},
+					features.Host{
+						Name:        t.name,
+						Config:      some,
+						Facts:       facts,
+						SensibleKey: t.sensibleKey,
+						HostKeyPin:  fh.HostKeyPin,
+					},
 				)
 			},
 		)
@@ -397,6 +407,8 @@ type compiled struct {
 	// remoteSources maps the path of each file that's asked about when
 	// it's been changed on the host to its source in the config.
 	remoteSources map[string]string
+	// hostKey moves the host's pin to its managed host key, if it has one.
+	hostKey *hostKeyMove
 }
 
 // savedSecrets are the generated values saved for one of a host's roles.
@@ -460,6 +472,7 @@ type hostRun struct {
 	oidcAPIs      map[string]config.OIDCAPIConfig
 	oidc          oidcRecords
 	remoteSources map[string]string
+	hostKey       *hostKeyMove
 	// overwrite maps the path of each file whose changes on the host are to
 	// be overwritten to the SHA-256 of what it held.
 	overwrite map[string]string
@@ -542,7 +555,7 @@ func (r *Runner) Execute(ctx context.Context, targets []target, yes bool) error 
 	}
 
 	saveGenerated(runs, out)
-	r.applyAll(runs, out)
+	r.applyAll(ctx, runs, out)
 	for _, st := range steps {
 		if !st.apply(ctx, out) {
 			failed = true
@@ -720,7 +733,7 @@ func (h *hostRun) connect(ctx context.Context, builds Builds) {
 		if err == nil {
 			// The host has the pending credentials, so its access files must
 			// keep their key, and later runs should use them.
-			h.sensibleKey = h.fallback.sensibleKey
+			h.sensibleKey, h.transport = h.fallback.sensibleKey, h.fallback.transport
 			if err = h.fallback.save(); err != nil {
 				a.bye()
 				err = fmt.Errorf("saving the pending credentials the host has: %w", err)
@@ -786,7 +799,7 @@ func (r *Runner) compile(h *hostRun) error {
 	h.resources, h.save, h.unusedSecrets = c.resources, c.save, c.unusedSecrets
 	h.ignored, h.ignore = c.ignored, c.ignore
 	h.oidcClients, h.oidcAPIs, h.oidc = c.oidcClients, c.oidcAPIs, c.oidc
-	h.remoteSources = c.remoteSources
+	h.remoteSources, h.hostKey = c.remoteSources, c.hostKey
 	return nil
 }
 
@@ -830,21 +843,27 @@ func saveGenerated(runs []*hostRun, out *renderer) {
 	}
 }
 
-func (r *Runner) applyAll(runs []*hostRun, out *renderer) {
+func (r *Runner) applyAll(ctx context.Context, runs []*hostRun, out *renderer) {
 	var wg sync.WaitGroup
 	for _, h := range runs {
-		if h.agent != nil && h.pending() {
-			wg.Go(func() { h.apply(out) })
+		if h.agent != nil && (h.pending() || h.moving()) {
+			wg.Go(func() { h.apply(ctx, out, r.Builds) })
 		}
 	}
 	wg.Wait()
 }
 
-func (h *hostRun) apply(out *renderer) {
+func (h *hostRun) apply(ctx context.Context, out *renderer, builds Builds) {
+	var ok bool
 	if h.rounds == nil {
-		h.applyChecked(out)
+		ok = h.applyChecked(out)
 	} else {
-		h.applyRounds(out)
+		ok = h.applyRounds(out)
+	}
+	// Only once everything else has applied, as the new key's drop-in has
+	// the rest of sshd's settings.
+	if ok && h.moving() {
+		h.moveHostKey(ctx, out, builds)
 	}
 	out.applyDone(h)
 }
@@ -880,7 +899,10 @@ type summary struct {
 func summarise(runs []*hostRun, steps []crossHostStep) summary {
 	var s summary
 	for _, h := range runs {
-		if !h.pending() {
+		if h.moving() {
+			s.changes++
+		}
+		if !h.pending() && !h.moving() {
 			continue
 		}
 		s.targets++

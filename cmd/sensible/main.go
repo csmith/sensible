@@ -27,6 +27,7 @@ Commands:
   apply [hosts...] [--yes] [--update-packages]
   prune [hosts...]
   repin [hosts...]
+  repin --new-key <hosts...>
   facts [hosts...]
   render [hosts...] [--facts file] [--json]
   secret encrypt [--raw]
@@ -97,6 +98,8 @@ func command(ctx context.Context, name string, args []string) error {
 		output = fs.String("o", "", "Write the binary to this `file`")
 		arch = fs.String("arch", "amd64", "Architecture to build for: amd64 or arm64")
 		newKey = fs.Bool("new-key", false, "Replace the bootstrap key, so binaries built before stop working")
+	case "repin":
+		newKey = fs.Bool("new-key", false, "Replace each host's managed host key with a fresh one")
 	case "apply":
 		yes = fs.Bool("yes", false, "Apply without asking")
 		updatePackages = fs.Bool("update-packages", false, "Bring each host's packages up to date first")
@@ -147,7 +150,9 @@ func command(ctx context.Context, name string, args []string) error {
 		)
 	case name == "prune":
 		return run.Prune(ctx, run.PruneOptions{ConfigDir: *configDir, Hosts: args})
-	case name == "repin":
+	case name == "repin" && *newKey && len(args) > 0:
+		return run.RepinNewKey(ctx, *configDir, args, os.Stdout)
+	case name == "repin" && !*newKey:
 		return run.Repin(ctx, *configDir, args, os.Stdout)
 	case name == "facts":
 		return run.Facts(ctx, *configDir, args, os.Stdout)

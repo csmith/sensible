@@ -8,6 +8,8 @@
   host over, and `bootstrap-binary --new-key` replaces the bootstrap key
 - New hosts are pinned to a host key off 256-bit curves where they have one,
   and `sensible repin` moves existing hosts to one
+- `sshd.manage_host_key` replaces the installer's host keys with a single
+  P-384 key sensible generates, and `sensible repin --new-key` replaces it
 
 ### Other changes
 

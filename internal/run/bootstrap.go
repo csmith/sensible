@@ -785,27 +785,14 @@ func applyAccess(a *agent, resources host.ResourceList) error {
 	return nil
 }
 
-// verify connects the normal way. Reloading sshd re-executes its listener,
-// so for a moment afterwards connections are refused, or accepted and then
-// cut off during the handshake; those are retried. Others, such as rejected
-// credentials, fail straight away.
+// verify connects the normal way, retrying while sshd reloads.
 func (b *bootstrapper) verify(ctx context.Context) error {
-	deadline := time.Now().Add(verifyTimeout)
-	for {
-		a, _, err := connect(ctx, b.transport(b.creds.signer, b.creds.password), b.builds)
-		if err == nil {
-			a.bye()
-			return nil
-		}
-		if !reloading(err) || time.Now().After(deadline) {
-			return fmt.Errorf("connecting with the new credentials: %w", err)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(verifyRetryInterval):
-		}
+	a, err := connectRetrying(ctx, b.transport(b.creds.signer, b.creds.password), b.builds, reloading)
+	if err != nil {
+		return fmt.Errorf("connecting with the new credentials: %w", err)
 	}
+	a.bye()
+	return nil
 }
 
 // reloading is whether err may come from sshd reloading.

@@ -514,6 +514,9 @@ func hostPlanLines(h *hostRun, p palette) []string {
 	if records > 0 {
 		lines = append(lines, p.change("~")+" "+plural(records, "write record"))
 	}
+	if h.moving() {
+		lines = append(lines, p.change("~")+" pin sshd's managed host key, then remove the others")
+	}
 	if unchanged > 0 {
 		lines = append(lines, p.dim(fmt.Sprintf("✓ %d unchanged", unchanged)))
 	}
@@ -679,6 +682,14 @@ func (r *renderer) checkFailed(h *hostRun) {
 			r.applyLineLocked(h, l)
 		}
 	}
+}
+
+// applyStep reports a finished step that isn't a resource.
+func (r *renderer) applyStep(h *hostRun, step string) {
+	r.lock()
+	defer r.unlock()
+	r.stopApplyingLocked(h)
+	r.applyLineLocked(h, r.p.ok("✓")+" "+step)
 }
 
 func (r *renderer) applyError(h *hostRun, err error) {

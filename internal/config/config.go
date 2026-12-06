@@ -320,6 +320,9 @@ type SSHDConfig struct {
 	Settings map[string]SSHDSetting `yaml:"settings"`
 	// AuthorizedKeys are each user's login keys.
 	AuthorizedKeys map[string]Set `yaml:"authorized_keys"`
+	// ManageHostKey gives sshd a single host key that sensible generates,
+	// in place of the installer's.
+	ManageHostKey bool `yaml:"manage_host_key"`
 }
 
 // SSHDSetting is an sshd setting's values, each written as its own line. A

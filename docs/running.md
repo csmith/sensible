@@ -8,6 +8,7 @@ sensible apply                        # The same, for all hosts
 sensible apply web1 --update-packages # Update all its packages first
 sensible prune web1                   # Offer to remove what a host has left over
 sensible repin web1                   # Pin a host to its strongest host key
+sensible repin --new-key web1         # Replace a host's managed host key
 sensible render web1                  # Show everything a host should have
 sensible facts web1                   # Show what the agent reports about a host
 ```
@@ -168,6 +169,10 @@ a connection checked against the current pin, and the new key replaces the
 old only once a connection checked against it works. A host whose strongest
 key is still on a 256-bit curve is left as it is. Host keys written by hand in
 `hosts.d` are still accepted, so `repin` lists any to remove.
+
+`sensible repin --new-key <hosts...>` replaces the host key that
+`sshd.manage_host_key` gives each named host with a fresh one, moving the
+pin with the same care. See [Host key](accounts.md#host-key).
 
 ## Apply
 

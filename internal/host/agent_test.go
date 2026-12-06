@@ -67,6 +67,7 @@ func startAgent(t *testing.T, execErr error) *testAgent {
 	sys.write("/etc/os-release", "ID=debian\nVERSION_CODENAME=trixie\n")
 	sys.write("/etc/ssh/ssh_host_ed25519_key.pub", "ssh-ed25519 AAAA root@host\n")
 	sys.write("/etc/ssh/ssh_host_ed25519_key", "private")
+	sys.write("/etc/ssh/ssh_host_sensible_key.next.pub", "ecdsa-sha2-nistp384 BBBB\n")
 	sys.on("uname -m", "aarch64\n", 0)
 	sys.on("ip -j -4 route get 1.1.1.1", `[{"dst":"1.1.1.1","gateway":"192.0.2.1","prefsrc":"192.0.2.10"}]`, 0)
 	sys.on("ip -j -6 route get 2606:4700:4700::1111", "", 2)
@@ -127,6 +128,8 @@ func TestServe_HelloFactsCheckApplyBye(t *testing.T) {
 	assert.Equal(t, "192.0.2.10", facts.DefaultIPv4)
 	assert.Empty(t, facts.DefaultIPv6)
 	assert.Equal(t, []string{"ssh-ed25519 AAAA root@host"}, facts.HostKeys)
+	assert.Empty(t, facts.ManagedHostKey)
+	assert.Equal(t, "ecdsa-sha2-nistp384 BBBB", facts.NextHostKey)
 
 	list := ResourceList{
 		scriptedResource{

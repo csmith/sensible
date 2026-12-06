@@ -102,7 +102,20 @@ type Facts struct {
 	// HostKeys are sshd's public host keys, as in /etc/ssh, for moving the
 	// host's pin to a stronger one.
 	HostKeys []string `json:"host_keys,omitempty"`
+	// ManagedHostKey is the public half of the host key sensible generates,
+	// at ManagedHostKeyPath, and NextHostKey that of the one replacing it,
+	// at NextHostKeyPath. Each is empty if there's no such key.
+	ManagedHostKey string `json:"managed_host_key,omitempty"`
+	NextHostKey    string `json:"next_host_key,omitempty"`
 }
+
+const (
+	// ManagedHostKeyPath is the private half of the host key sensible
+	// generates for sshd, with the public half beside it in a .pub file.
+	ManagedHostKeyPath = "/etc/ssh/ssh_host_sensible_key"
+	// NextHostKeyPath is where a key replacing it waits until it's pinned.
+	NextHostKeyPath = ManagedHostKeyPath + ".next"
+)
 
 type PasswdUser struct {
 	UID int `json:"uid"`

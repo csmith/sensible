@@ -20,6 +20,9 @@ type Host struct {
 	// SensibleKey is the public half of the host's sensible key, as an
 	// authorized_keys line without options.
 	SensibleKey string
+	// HostKeyPin is how the host's host_keys pin the key sshd.manage_host_key
+	// gives it.
+	HostKeyPin HostKeyPin
 }
 
 const (

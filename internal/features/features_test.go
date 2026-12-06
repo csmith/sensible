@@ -1,6 +1,7 @@
 package features
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -2921,4 +2922,119 @@ func TestResources_dconfErrors(t *testing.T) {
 	h.Config.Dconf = []config.DconfConfig{valid, other}
 	_, err := Resources(h)
 	assert.ErrorContains(t, err, "set twice")
+}
+
+func TestResources_sshdManagedHostKey(t *testing.T) {
+	ids := func(rs host.ResourceList) []string {
+		out := make([]string, 0, len(rs))
+		for _, r := range rs {
+			out = append(out, r.ID())
+		}
+		return out
+	}
+	generate := "command:generate sshd's host key"
+	remove := "command:remove sshd's other host keys"
+
+	t.Run(
+		"off",
+		func(t *testing.T) {
+			rs, err := Resources(testHost(archLinux))
+			require.NoError(t, err)
+			assert.NotContains(t, ids(rs), generate)
+			assert.NotContains(t, ids(rs), "service:sshdgenkeys")
+		},
+	)
+
+	tests := []struct {
+		pin     HostKeyPin
+		hostKey bool
+		removes bool
+	}{
+		{HostKeyUnpinned, false, false},
+		{HostKeyPinned, true, false},
+		{HostKeyPinnedAlone, true, true},
+	}
+	for _, tt := range tests {
+		t.Run(
+			fmt.Sprint(tt.pin),
+			func(t *testing.T) {
+				h := testHost(debian)
+				h.Config.AUR = nil
+				h.Config.SSHD.ManageHostKey = true
+				h.HostKeyPin = tt.pin
+				rs, err := Resources(h)
+				require.NoError(t, err)
+				got := ids(rs)
+
+				// The key exists before the drop-in that names it is checked.
+				assert.Less(t, slices.Index(got, generate), slices.Index(got, "file:"+sshdDropIn))
+				dropIn, _ := find[host.File](rs, "file:"+sshdDropIn)
+				assert.Equal(t, tt.hostKey, strings.Contains(dropIn.Content, "HostKey "+host.ManagedHostKeyPath+"\n"))
+				assert.Equal(t, tt.removes, slices.Contains(got, remove))
+				assert.NotContains(t, got, "service:sshdgenkeys")
+			},
+		)
+	}
+
+	t.Run(
+		"arch keeps its unit from making the default keys",
+		func(t *testing.T) {
+			h := testHost(archLinux)
+			h.Config.SSHD.ManageHostKey = true
+			rs, err := Resources(h)
+			require.NoError(t, err)
+			svc, ok := find[host.Service](rs, "service:sshdgenkeys")
+			require.True(t, ok)
+			assert.True(t, svc.Masked)
+		},
+	)
+
+	t.Run(
+		"turned off keeps sshd on the pinned key",
+		func(t *testing.T) {
+			h := testHost(debian)
+			h.Config.AUR = nil
+			h.HostKeyPin = HostKeyPinnedAlone
+			rs, err := Resources(h)
+			require.NoError(t, err)
+			dropIn, _ := find[host.File](rs, "file:"+sshdDropIn)
+			assert.Contains(t, dropIn.Content, "HostKey "+host.ManagedHostKeyPath+"\n")
+			assert.NotContains(t, ids(rs), generate)
+			assert.NotContains(t, ids(rs), remove)
+		},
+	)
+
+	t.Run(
+		"rejects HostKey in settings",
+		func(t *testing.T) {
+			h := testHost(debian)
+			h.Config.AUR = nil
+			h.Config.SSHD.ManageHostKey = true
+			h.Config.SSHD.Settings = map[string]config.SSHDSetting{
+				"hostkey": {"/etc/ssh/other"},
+			}
+			_, err := Resources(h)
+			require.ErrorContains(t, err, "sshd.settings.hostkey can't be set with sshd.manage_host_key")
+
+			h.Config.SSHD.ManageHostKey = false
+			_, err = Resources(h)
+			assert.NoError(t, err)
+		},
+	)
+}
+
+func TestHostKeySwitch(t *testing.T) {
+	h := testHost(debian)
+	h.Config.SSHD.ManageHostKey = true
+	rs, err := HostKeySwitch(h)
+	require.NoError(t, err)
+	require.Len(t, rs, 2)
+	dropIn := rs[0].(host.File)
+	assert.Equal(t, sshdDropIn, dropIn.Path)
+	assert.Equal(t, managedLines([]string{"MaxAuthTries 3", "HostKey " + host.ManagedHostKeyPath}), dropIn.Content)
+	assert.Equal(t, host.ServiceAction{Name: "ssh", Action: "reload"}, rs[1])
+
+	h.Config.SSHD.ManageHostKey = false
+	_, err = HostKeySwitch(h)
+	assert.Error(t, err)
 }

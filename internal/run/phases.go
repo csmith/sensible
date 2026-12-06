@@ -103,26 +103,27 @@ func (h *hostRun) planRounds() {
 
 // applyRounds checks and applies each round in turn, stopping at the first
 // that fails.
-func (h *hostRun) applyRounds(out *renderer) {
+func (h *hostRun) applyRounds(out *renderer) bool {
 	for _, round := range h.rounds {
 		checked, err := h.agent.check(host.Check{Resources: round, Ignored: h.ignored})
 		if err != nil {
 			h.err = err
 			out.applyError(h, err)
-			return
+			return false
 		}
 		h.resources, h.checked = round, checked
 		if slices.ContainsFunc(checked, func(c host.Checked) bool { return c.Status == host.StatusFailed }) {
 			h.failed = true
 			out.checkFailed(h)
-			return
+			return false
 		}
 		if !h.pending() {
 			continue
 		}
 		out.newRound(h)
 		if !h.applyChecked(out) {
-			return
+			return false
 		}
 	}
+	return true
 }

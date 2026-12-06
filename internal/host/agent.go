@@ -213,7 +213,17 @@ func gatherFacts(ctx context.Context, sys Sys) (Facts, error) {
 	facts.DefaultIPv4 = defaultSource(ctx, sys, "-4", "1.1.1.1")
 	facts.DefaultIPv6 = defaultSource(ctx, sys, "-6", "2606:4700:4700::1111")
 	facts.HostKeys = hostKeys(sys)
+	facts.ManagedHostKey = publicKey(sys, ManagedHostKeyPath+".pub")
+	facts.NextHostKey = publicKey(sys, NextHostKeyPath+".pub")
 	return facts, nil
+}
+
+func publicKey(sys Sys, path string) string {
+	data, err := sys.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
 }
 
 // hostKeys returns the lines of sshd's public host key files. A host without
