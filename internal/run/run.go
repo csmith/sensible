@@ -80,6 +80,8 @@ func Run(ctx context.Context, opts Options) error {
 		OIDCAPIOwners:  oidcAPIOwners(repo.Inventory()),
 		SaveOIDCClient: repo.SaveOIDCClient,
 
+		KnownHosts: func(skip []string) []string { return knownHosts(repo.Inventory(), skip) },
+
 		UpdatePackages: opts.UpdatePackages,
 	}
 	return r.Execute(ctx, targets, opts.Yes)
@@ -99,7 +101,7 @@ func compiler(repo *config.Repo) func(target, host.Facts) (compiled, error) {
 			Facts:       facts,
 			SensibleKey: t.sensibleKey,
 			HostKeyPin:  hostKeyPin(pinned, facts.ManagedHostKey),
-			KnownHosts:  knownHosts(repo.Inventory()),
+			KnownHosts:  knownHosts(repo.Inventory(), nil),
 		}
 		resources, err := features.Resources(fh)
 		if err != nil {
@@ -456,6 +458,9 @@ type Runner struct {
 	OIDCOwners     map[string]map[string]config.SavedOIDCClient
 	OIDCAPIOwners  map[string]string
 	SaveOIDCClient func(host, id string, saved config.SavedOIDCClient) error
+	// KnownHosts are the lines ssh_known_hosts writes, from the pins as they
+	// stand, leaving out the hosts in skip.
+	KnownHosts func(skip []string) []string
 	// UpdatePackages puts a PackageUpdate before each host's resources.
 	UpdatePackages bool
 }
@@ -479,6 +484,10 @@ type hostRun struct {
 	hostKey       *hostKeyMove
 	// movedTo is the managed host key the host's pin moved to in this run.
 	movedTo ssh.PublicKey
+	// knownHostsAfter are the hosts in the run whose pins are to move, which
+	// the host's ssh_known_hosts leaves out until they have, when it's
+	// written again.
+	knownHostsAfter []string
 	// overwrite maps the path of each file whose changes on the host are to
 	// be overwritten to the SHA-256 of what it held.
 	overwrite map[string]string
@@ -515,7 +524,7 @@ func (r *Runner) Execute(ctx context.Context, targets []target, yes bool) error 
 	defer byeAll(runs)
 	out.agents(runs)
 
-	r.checkAll(runs)
+	r.planAll(runs, runs)
 	out.plan(runs)
 	if !yes {
 		r.askAboutRemoteChanges(runs, out)
@@ -563,6 +572,9 @@ func (r *Runner) Execute(ctx context.Context, targets []target, yes bool) error 
 
 	saveGenerated(runs, out)
 	r.applyAll(ctx, runs, out)
+	if !r.writeKnownHosts(runs, out) {
+		failed = true
+	}
 	for _, st := range steps {
 		if !st.apply(ctx, out) {
 			failed = true
@@ -650,7 +662,7 @@ func (r *Runner) askAboutRemoteChanges(runs []*hostRun, out *renderer) {
 		}
 	}
 	if len(again) > 0 {
-		r.checkAll(again)
+		r.planAll(again, runs)
 		out.plan(again)
 	}
 }
@@ -760,14 +772,30 @@ func (h *hostRun) connect(ctx context.Context, builds Builds) {
 // checkAll starts checking each connected host, closing its done when
 // finished.
 func (r *Runner) checkAll(runs []*hostRun) {
+	r.compileAll(runs)
+	r.startChecks(runs)
+}
+
+// planAll is checkAll for an apply, where all are the hosts in the run.
+func (r *Runner) planAll(runs, all []*hostRun) {
+	r.compileAll(runs)
+	r.holdKnownHosts(runs, all)
+	r.startChecks(runs)
+}
+
+func (r *Runner) compileAll(runs []*hostRun) {
+	for _, h := range runs {
+		if h.agent == nil || h.err != nil {
+			continue
+		}
+		h.err = r.compile(h)
+	}
+}
+
+func (r *Runner) startChecks(runs []*hostRun) {
 	for _, h := range runs {
 		h.done = make(chan struct{})
 		if h.agent == nil || h.err != nil {
-			close(h.done)
-			continue
-		}
-		if err := r.compile(h); err != nil {
-			h.err = err
 			close(h.done)
 			continue
 		}
@@ -776,6 +804,66 @@ func (r *Runner) checkAll(runs []*hostRun) {
 			h.check()
 		}()
 	}
+}
+
+// holdKnownHosts leaves the hosts in all whose pins are to move out of the
+// ssh_known_hosts of each host in runs, as the keys they're pinned to now are
+// about to be replaced. writeKnownHosts writes the files again once they've
+// moved.
+func (r *Runner) holdKnownHosts(runs, all []*hostRun) {
+	var moving []string
+	for _, h := range all {
+		if h.agent != nil && h.moving() {
+			moving = append(moving, h.name)
+		}
+	}
+	if len(moving) == 0 || r.KnownHosts == nil {
+		return
+	}
+	held := features.KnownHostsFile(r.KnownHosts(moving))
+	for _, h := range runs {
+		if h.agent == nil || h.err != nil {
+			continue
+		}
+		for _, list := range append([]host.ResourceList{h.resources}, h.rounds...) {
+			for i, res := range list {
+				if f, ok := res.(host.File); ok && f.Path == held.Path {
+					list[i] = held
+					h.knownHostsAfter = moving
+				}
+			}
+		}
+	}
+}
+
+// writeKnownHosts writes ssh_known_hosts again on the hosts holdKnownHosts
+// held it back on, from the pins as the run left them. It reports whether
+// every write succeeded.
+func (r *Runner) writeKnownHosts(runs []*hostRun, out *renderer) bool {
+	var writing []*hostRun
+	for _, h := range runs {
+		if h.rewritesKnownHosts() {
+			writing = append(writing, h)
+		}
+	}
+	if len(writing) == 0 {
+		return true
+	}
+	out.section("Writing ssh_known_hosts")
+	file := host.ResourceList{features.KnownHostsFile(r.KnownHosts(nil))}
+	ok := true
+	for _, h := range writing {
+		if err := out.applyItem(h.name, func() error { return applyAccess(h.agent, file) }); err != nil {
+			ok = false
+		}
+	}
+	return ok
+}
+
+// rewritesKnownHosts is whether the host's ssh_known_hosts is to be written
+// again once the run's pins have moved.
+func (h *hostRun) rewritesKnownHosts() bool {
+	return h.err == nil && h.agent != nil && len(h.knownHostsAfter) > 0
 }
 
 func (r *Runner) compile(h *hostRun) error {
@@ -807,6 +895,7 @@ func (r *Runner) compile(h *hostRun) error {
 	h.ignored, h.ignore = c.ignored, c.ignore
 	h.oidcClients, h.oidcAPIs, h.oidc = c.oidcClients, c.oidcAPIs, c.oidc
 	h.remoteSources, h.hostKey = c.remoteSources, c.hostKey
+	h.knownHostsAfter = nil
 	return nil
 }
 
@@ -909,7 +998,10 @@ func summarise(runs []*hostRun, steps []crossHostStep) summary {
 		if h.moving() {
 			s.changes++
 		}
-		if !h.pending() && !h.moving() {
+		if h.rewritesKnownHosts() {
+			s.changes++
+		}
+		if !h.pending() && !h.moving() && !h.rewritesKnownHosts() {
 			continue
 		}
 		s.targets++

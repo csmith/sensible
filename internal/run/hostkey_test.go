@@ -3,6 +3,8 @@ package run
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -187,6 +189,136 @@ func TestExecute_failsMoveWithoutManagedKey(t *testing.T) {
 	assert.Empty(t, pins.steps)
 }
 
+func TestExecute_writesKnownHostsOnceHostKeysHaveMoved(t *testing.T) {
+	old, managed, other := testKey(t), testSigner(t, ssh.KeyAlgoECDSA384).PublicKey(), testKey(t)
+	for _, tc := range []struct {
+		name string
+		// connects limits the moving host's connections, so one checked
+		// against the new key alone fails.
+		connects int
+		want     []config.HostKey
+	}{
+		{
+			name: "moved",
+			want: []config.HostKey{
+				{PublicKey: managed},
+			},
+		},
+		{
+			name:     "stopped part way",
+			connects: 1,
+			want: []config.HostKey{
+				{PublicKey: old},
+				{PublicKey: managed},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := knownHostsFixture(t, (&pinRecorder{}).move(old), other)
+			drifted := func(host.Resource) host.Status { return host.StatusDrifted }
+			moving := &fakeAgent{
+				status: drifted,
+				facts:  host.Facts{OSFamily: "debian", ManagedHostKey: authorizedLine(managed)},
+			}
+			staying := &fakeAgent{
+				status: drifted,
+				facts:  host.Facts{OSFamily: "debian"},
+			}
+			acidburn := f.target("acidburn", moving)
+			if tc.connects > 0 {
+				acidburn.transport = &countingTransport{Transport: acidburn.transport, n: tc.connects}
+			}
+
+			_ = f.runner.Execute(t.Context(), []target{acidburn, f.target("zerocool", staying)}, true)
+
+			path := features.KnownHostsFile(nil).Path
+			assert.Contains(t, f.out.String(), "file "+path+" again once the host keys of acidburn have moved")
+			before := features.KnownHostsFile(
+				testKnownHosts(
+					[]string{"acidburn"},
+					map[string][]config.HostKey{
+						"zerocool": {
+							{PublicKey: other},
+						},
+					},
+				),
+			).Content
+			after := features.KnownHostsFile(testKnownHosts(nil, map[string][]config.HostKey{
+				"acidburn": tc.want,
+				"zerocool": {
+					{PublicKey: other},
+				},
+			})).Content
+			assert.NotContains(t, before, authorizedLine(old))
+			for _, agent := range []*fakeAgent{moving, staying} {
+				assert.Equal(t, []string{before, after}, checkedContents(agent, path))
+			}
+		})
+	}
+}
+
+// knownHostsFixture runs acidburn, whose pins m moves, and zerocool, pinned
+// to other, each with an ssh_known_hosts of both.
+func knownHostsFixture(t *testing.T, m *hostKeyMove, other ssh.PublicKey) *runnerFixture {
+	t.Helper()
+	pins := map[string]*[]config.HostKey{
+		"acidburn": &m.pinned,
+		"zerocool": {
+			{PublicKey: other},
+		},
+	}
+	f := newRunnerFixture(t, nil)
+	f.runner.KnownHosts = func(skip []string) []string {
+		pinned := map[string][]config.HostKey{}
+		for name, p := range pins {
+			pinned[name] = *p
+		}
+		return testKnownHosts(skip, pinned)
+	}
+	f.runner.Compile = func(t target, _ host.Facts) (compiled, error) {
+		c := compiled{
+			resources: host.ResourceList{
+				features.KnownHostsFile(f.runner.KnownHosts(nil)),
+				host.Package{Name: "zsh"},
+			},
+		}
+		if t.name == "acidburn" {
+			c.hostKey = m
+		}
+		return c, nil
+	}
+	return f
+}
+
+// testKnownHosts lists the pinned keys of the hosts not in skip.
+func testKnownHosts(skip []string, pinned map[string][]config.HostKey) []string {
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(pinned)) {
+		if slices.Contains(skip, name) {
+			continue
+		}
+		for _, k := range pinned[name] {
+			out = append(out, name+" "+k.String())
+		}
+	}
+	return out
+}
+
+// checkedContents are the contents of each File at path the agent checked.
+func checkedContents(agent *fakeAgent, path string) []string {
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	var contents []string
+	for _, list := range agent.checks {
+		for _, r := range list {
+			if file, ok := r.(host.File); ok && file.Path == path {
+				contents = append(contents, file.Content)
+			}
+		}
+	}
+	return contents
+}
+
 func TestHostKeyMove_resumesWithKeyAlreadyPinned(t *testing.T) {
 	old, managed := testKey(t), testSigner(t, ssh.KeyAlgoECDSA384).PublicKey()
 	pins := &pinRecorder{}
@@ -354,6 +486,6 @@ func TestKnownHosts(t *testing.T) {
 			"192.0.2.1,web1.example.com " + ecdsaLine,
 			"192.0.2.1,web1.example.com " + ed25519Line,
 		},
-		knownHosts(inv),
+		knownHosts(inv, nil),
 	)
 }

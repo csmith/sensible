@@ -12,7 +12,7 @@
   P-384 key sensible generates, and `sensible repin --new-key` replaces it
 - `dns.sshfp` publishes SSHFP records for each host's keys
 - `ssh_known_hosts` writes the keys sensible pins for every host to
-  `/etc/ssh/ssh_known_hosts`
+  `/etc/ssh/ssh_known_hosts`, including keys hosts move to in the same apply
 
 ### Other changes
 

@@ -170,9 +170,14 @@ ssh_known_hosts: true
 Every host in the inventory with pinned `host_keys` is listed, the host itself
 included, under the host part of its `address` and under its `dns_name`. Both
 take the port from `address`, as that's the one sensible checks the key on:
-another port may be answered by something else, such as Tailscale SSH. A
-host's entries follow its pins at the next apply, so after a key is replaced
-on one host, apply the others to bring their files in line.
+another port may be answered by something else, such as Tailscale SSH.
+
+When an apply moves hosts to new keys, as turning on `sshd.manage_host_key`
+does, the files on the hosts in the run leave those hosts out until the moves
+are done, then are written again with the keys they end up pinned to. A host
+whose move stops part way is listed with every key it's still pinned to.
+Files on hosts left out of the run, and every file after `sensible repin`,
+follow at those hosts' next apply.
 
 Once the setting is turned off, apply warns about the file and `sensible
 prune` offers to remove it.

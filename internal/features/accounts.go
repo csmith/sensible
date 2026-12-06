@@ -231,15 +231,19 @@ func sshKnownHosts(h Host) ([]host.Resource, error) {
 	if !h.Config.SSHKnownHosts {
 		return nil, nil
 	}
-	return []host.Resource{
-		host.File{
-			Path:    sshKnownHostsFile,
-			Content: managedLines(h.KnownHosts),
-			Owner:   "root",
-			Group:   "root",
-			Mode:    0o644,
-		},
-	}, nil
+	return []host.Resource{KnownHostsFile(h.KnownHosts)}, nil
+}
+
+// KnownHostsFile is the system-wide known_hosts that ssh_known_hosts writes,
+// with these lines.
+func KnownHostsFile(lines []string) host.File {
+	return host.File{
+		Path:    sshKnownHostsFile,
+		Content: managedLines(lines),
+		Owner:   "root",
+		Group:   "root",
+		Mode:    0o644,
+	}
 }
 
 // sshdLines are the lines of the sshd drop-ins: lines for the main one, and

@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/term"
 
+	"chameth.com/sensible/internal/features"
 	"chameth.com/sensible/internal/host"
 )
 
@@ -516,6 +517,13 @@ func hostPlanLines(h *hostRun, p palette) []string {
 	}
 	if h.moving() {
 		lines = append(lines, p.change("~")+" pin sshd's managed host key, then remove the others")
+	}
+	if h.rewritesKnownHosts() {
+		lines = append(
+			lines,
+			p.change("~")+" file "+features.KnownHostsFile(nil).Path+" again once the host keys of "+
+				strings.Join(h.knownHostsAfter, ", ")+" have moved",
+		)
 	}
 	if unchanged > 0 {
 		lines = append(lines, p.dim(fmt.Sprintf("✓ %d unchanged", unchanged)))
