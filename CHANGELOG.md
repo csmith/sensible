@@ -26,6 +26,8 @@
   ready with `ready_when`
 - Prune keeps what sensible put on a host by forgetting it (`f`), rather than
   ignoring it in the host's state file
+- Prune asks about unused generated secrets by name, such as
+  `app.db_password`, without warning about volumes
 
 ## v1.0.0 - 2026-11-29
 

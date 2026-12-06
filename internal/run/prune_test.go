@@ -296,10 +296,10 @@ func TestPrune_offersSecretsOnceTheirVolumesAreRemoved(t *testing.T) {
 	f := newRunnerFixture(t, nil)
 	dropped := withUnusedSecrets(f, "app", "kept", "gone")
 	answers := map[string]string{
-		"Remove /srv/volumes/app from acidburn? [y/N/p] ":                     "y",
-		"Remove /srv/volumes/kept from acidburn? [y/N/p] ":                    "n",
-		"Remove generated secrets for app (db, token) from acidburn? [y/N] ":  "y",
-		"Remove generated secrets for gone (db, token) from acidburn? [y/N] ": "y",
+		"Remove /srv/volumes/app from acidburn? [y/N/p] ":             "y",
+		"Remove /srv/volumes/kept from acidburn? [y/N/p] ":            "n",
+		"acidburn: remove unused secrets app.db, app.token? [y/N] ":   "y",
+		"acidburn: remove unused secrets gone.db, gone.token? [y/N] ": "y",
 	}
 	f.runner.Ask = func(prompt string) (string, error) {
 		f.confirmed = append(f.confirmed, prompt)
@@ -319,18 +319,14 @@ func TestPrune_offersSecretsOnceTheirVolumesAreRemoved(t *testing.T) {
 		[]string{
 			"Remove /srv/volumes/app from acidburn? [y/N/p] ",
 			"Remove /srv/volumes/kept from acidburn? [y/N/p] ",
-			"Remove generated secrets for app (db, token) from acidburn? [y/N] ",
-			"Remove generated secrets for gone (db, token) from acidburn? [y/N] ",
+			"acidburn: remove unused secrets app.db, app.token? [y/N] ",
+			"acidburn: remove unused secrets gone.db, gone.token? [y/N] ",
 		},
 		f.confirmed,
 	)
 	assert.Equal(t, []string{"app", "gone"}, *dropped)
-	assert.Contains(t, f.out.String(), "- generated secrets for kept (db, token)  once /srv/volumes/kept is removed\n")
-	assert.Contains(
-		t,
-		f.out.String(),
-		"- acidburn: generated secrets for kept (db, token)  kept with /srv/volumes/kept\n",
-	)
+	assert.Contains(t, f.out.String(), "- unused secrets kept.db, kept.token  once /srv/volumes/kept is removed\n")
+	assert.Contains(t, f.out.String(), "- acidburn: unused secrets kept.db, kept.token  kept with /srv/volumes/kept\n")
 }
 
 func TestPrune_keepsSecretsWhenTheirVolumeRemovalFails(t *testing.T) {
@@ -360,10 +356,10 @@ func TestPrune_offersNoSecretsWhenLeftoversCantBeListed(t *testing.T) {
 	require.ErrorIs(t, err, errFailed)
 	assert.Empty(t, f.confirmed)
 	assert.Empty(t, *dropped)
-	assert.NotContains(t, f.out.String(), "generated secrets")
+	assert.NotContains(t, f.out.String(), "unused secrets")
 }
 
-func TestPrune_warnsAboutSecretsOfStacksStillThere(t *testing.T) {
+func TestPrune_offersSecretsOfStacksStillThere(t *testing.T) {
 	f := newRunnerFixture(t, nil)
 	dropped := false
 	f.runner.Compile = func(target, host.Facts) (compiled, error) {
@@ -392,15 +388,10 @@ func TestPrune_warnsAboutSecretsOfStacksStillThere(t *testing.T) {
 	assert.Equal(
 		t,
 		[]string{
-			"Remove generated secrets app no longer uses (old) from acidburn? " +
-				"Data in its volumes may still use them. [y/N] ",
+			"acidburn: remove unused secret app.old? [y/N] ",
 		},
 		f.confirmed,
 	)
 	assert.True(t, dropped)
-	assert.Contains(
-		t,
-		f.out.String(),
-		"- generated secrets app no longer uses (old)  data in its volumes may still use them\n",
-	)
+	assert.Contains(t, f.out.String(), "- unused secret app.old\n")
 }

@@ -63,8 +63,8 @@ type leftover struct {
 	ignore func() error
 	// preview, if set, shows what's there.
 	preview func() (host.Previewed, error)
-	// note, if set, warns what removing it may affect.
-	note string
+	// question, if set, is asked instead of "Remove <label> from <host>?".
+	question string
 	// after, if set, must be removed first, or this is kept.
 	after   *leftover
 	removed bool
@@ -141,8 +141,8 @@ func (r *Runner) pruneOne(out *renderer, l *leftover) (bool, error) {
 		return true, nil
 	}
 	prompt := fmt.Sprintf("Remove %s from %s? ", l.label, l.h.name)
-	if l.note != "" {
-		prompt += strings.ToUpper(l.note[:1]) + l.note[1:] + ". "
+	if l.question != "" {
+		prompt = l.h.name + ": " + l.question + "? "
 	}
 	keep, keepWord, kept := l.ignore, "ignore", "ignored"
 	if l.forget != nil {
@@ -239,22 +239,16 @@ func (h *hostRun) findLeftovers() {
 // directory may hold data that uses them, so they're only offered once it's
 // gone: they come after the host's other leftovers, and are kept unless the
 // directory is removed first. If the host's leftovers couldn't all be
-// listed, or it's ignored, the directory may be there unlisted. A stack's
-// own volumes are still there, so its values come with a warning.
+// listed, or it's ignored, the directory may be there unlisted.
 func (h *hostRun) findUnusedSecrets() {
 	volumes := slices.Clone(h.leftovers)
 	ignoredVolumes := h.ignored[host.Volumes{Path: config.VolumesDir}.ID()]
 	for _, s := range h.unusedSecrets {
-		names := " (" + strings.Join(s.names, ", ") + ")"
+		label := "unused " + secretsLabel(s)
 		if s.inUse {
 			h.leftovers = append(
 				h.leftovers,
-				&leftover{
-					h:      h,
-					label:  "generated secrets " + s.stack + " no longer uses" + names,
-					note:   "data in its volumes may still use them",
-					remove: s.drop,
-				},
+				&leftover{h: h, label: label, question: "remove " + label, remove: s.drop},
 			)
 			continue
 		}
@@ -265,16 +259,23 @@ func (h *hostRun) findUnusedSecrets() {
 		if slices.Contains(ignoredVolumes, dir) {
 			continue
 		}
-		l := &leftover{
-			h:      h,
-			label:  "generated secrets for " + s.stack + names,
-			remove: s.drop,
-		}
+		l := &leftover{h: h, label: label, question: "remove " + label, remove: s.drop}
 		if i := slices.IndexFunc(volumes, func(v *leftover) bool { return v.label == dir }); i >= 0 {
 			l.after = volumes[i]
 		}
 		h.leftovers = append(h.leftovers, l)
 	}
+}
+
+func secretsLabel(s savedSecrets) string {
+	names := make([]string, len(s.names))
+	for i, name := range s.names {
+		names[i] = s.stack + "." + name
+	}
+	if len(names) == 1 {
+		return "secret " + names[0]
+	}
+	return "secrets " + strings.Join(names, ", ")
 }
 
 func leftoverLines(h *hostRun, p palette) []string {
@@ -306,9 +307,6 @@ func leftoverLines(h *hostRun, p palette) []string {
 		line := p.change("-") + " " + l.label
 		if l.after != nil {
 			line += p.dim("  once " + l.after.label + " is removed")
-		}
-		if l.note != "" {
-			line += p.dim("  " + l.note)
 		}
 		lines = append(lines, line)
 	}
