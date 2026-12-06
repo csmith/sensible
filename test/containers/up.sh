@@ -112,8 +112,20 @@ if ! ssh-add -l >/dev/null 2>&1; then
     ssh-agent -a "\$SSH_AUTH_SOCK" >/dev/null
     ssh-add -q "$work/rootkey"
 fi
-# Prints a test host's ed25519 fingerprint, for bootstrap --host-key.
+# Prints the fingerprint of the host key bootstrap pins on a test host, for
+# --host-key: its P-384 key if it has one, as a managed host key is, and
+# otherwise its RSA one.
 fingerprint() {
-    ssh-keyscan -t ed25519 -p "\$1" 127.0.0.1 2>/dev/null | ssh-keygen -lf - | awk '{print \$2}'
+    ssh-keyscan -t ecdsa,rsa -p "\$1" 127.0.0.1 2>/dev/null | ssh-keygen -lf - |
+        awk '\$4 == "(ECDSA)" && \$1 == 384 { p384 = \$2 } \$4 == "(RSA)" { rsa = \$2 }
+            END { print p384 ? p384 : rsa }'
 }
 ENV
+
+# Waits for each host's sshd, so the commands above work straight away.
+for port in 2211 2212 2213 2214; do
+    for _ in $(seq 60); do
+        ssh-keyscan -p "$port" 127.0.0.1 2>/dev/null | grep -q . && break
+        sleep 1
+    done
+done
