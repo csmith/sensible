@@ -155,6 +155,28 @@ On Arch, pacman leaves the package's `sshd_config` as a `.pacnew` when the
 installed one has been changed. Only the package's includes `sshd_config.d`,
 so sensible installs the `.pacnew` in its place.
 
+## Known hosts
+
+`ssh_known_hosts: true` writes `/etc/ssh/ssh_known_hosts` from the host keys
+sensible has pinned, so ssh on the host trusts the other hosts without asking,
+and keeps working when their keys are replaced. OpenSSH reads the file
+alongside each user's own `known_hosts`.
+
+```yaml
+# roles/desktop/role.yml
+ssh_known_hosts: true
+```
+
+Every host in the inventory with pinned `host_keys` is listed, the host itself
+included, under the host part of its `address` and under its `dns_name`. Both
+take the port from `address`, as that's the one sensible checks the key on:
+another port may be answered by something else, such as Tailscale SSH. A
+host's entries follow its pins at the next apply, so after a key is replaced
+on one host, apply the others to bring their files in line.
+
+Once the setting is turned off, apply warns about the file and `sensible
+prune` offers to remove it.
+
 ## Sudo with SSH keys
 
 `pam_rssh` lets sudo authenticate with a key in the user's forwarded SSH

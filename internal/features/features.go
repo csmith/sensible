@@ -23,6 +23,9 @@ type Host struct {
 	// HostKeyPin is how the host's host_keys pin the key sshd.manage_host_key
 	// gives it.
 	HostKeyPin HostKeyPin
+	// KnownHosts are the lines of the system-wide known_hosts that
+	// ssh_known_hosts writes.
+	KnownHosts []string
 }
 
 const (
@@ -63,6 +66,7 @@ func Resources(h Host) (host.ResourceList, error) {
 		pamRSSH,
 		loginMessages,
 		sshd,
+		sshKnownHosts,
 		access,
 		tailscale,
 		docker,
@@ -448,6 +452,11 @@ func disowned(h Host) ([]host.Resource, error) {
 				host.ServiceAction{Name: sshdService(h), Action: "reload"},
 				sshdSocketRestart(h),
 			},
+		},
+		host.Disowned{
+			Name:   "ssh_known_hosts",
+			Paths:  []string{sshKnownHostsFile},
+			Header: managedMark,
 		},
 		// Left by the zsh module sensible had.
 		host.Disowned{

@@ -226,6 +226,9 @@ type Config struct {
 	Restic      *ResticConfig               `yaml:"restic"`
 	Certs       map[string]CertConfig       `yaml:"certs"`
 	Remove      *RemoveConfig               `yaml:"remove"`
+	// SSHKnownHosts writes the keys pinned for the inventory's hosts to the
+	// system-wide known_hosts.
+	SSHKnownHosts bool `yaml:"ssh_known_hosts"`
 	// Directories are made before Files, so files can go in them.
 	Directories []DirectoryConfig `yaml:"directories"`
 	Files       []FileConfig      `yaml:"files"`

@@ -294,3 +294,66 @@ func TestPinnedTo(t *testing.T) {
 	// The original is unchanged.
 	assert.NoError(t, o.HostKey("", nil, old))
 }
+
+func TestKnownHosts(t *testing.T) {
+	ecdsa, ed25519 := mustHostKey(t, sshfpECDSA), mustHostKey(t, sshfpEd25519)
+	ecdsaLine, ed25519Line := authorizedLine(ecdsa), authorizedLine(ed25519)
+	inv := config.Inventory{
+		Hosts: map[string]config.HostEntry{
+			"web1": {
+				Address: "192.0.2.1",
+				DNSName: "web1.example.com",
+				HostKeys: config.HostKeys{
+					{PublicKey: ecdsa},
+					{PublicKey: ed25519},
+				},
+			},
+			"db1": {
+				Address: "db1.example.com:2222",
+				DNSName: "db1.example.com",
+				HostKeys: config.HostKeys{
+					{PublicKey: ecdsa},
+				},
+			},
+			"v6": {
+				Address: "2001:db8::1",
+				HostKeys: config.HostKeys{
+					{PublicKey: ed25519},
+				},
+			},
+			"v6port": {
+				Address: "[2001:db8::2]:2222",
+				HostKeys: config.HostKeys{
+					{PublicKey: ed25519},
+				},
+			},
+			"local": {
+				DNSName: "local.example.com",
+				HostKeys: config.HostKeys{
+					{PublicKey: ecdsa},
+				},
+			},
+			"nameless": {
+				HostKeys: config.HostKeys{
+					{PublicKey: ecdsa},
+				},
+			},
+			"unpinned": {
+				Address: "192.0.2.9",
+			},
+		},
+	}
+
+	assert.Equal(
+		t,
+		[]string{
+			"[db1.example.com]:2222 " + ecdsaLine,
+			"local.example.com " + ecdsaLine,
+			"2001:db8::1 " + ed25519Line,
+			"[2001:db8::2]:2222 " + ed25519Line,
+			"192.0.2.1,web1.example.com " + ecdsaLine,
+			"192.0.2.1,web1.example.com " + ed25519Line,
+		},
+		knownHosts(inv),
+	)
+}

@@ -99,6 +99,7 @@ func compiler(repo *config.Repo) func(target, host.Facts) (compiled, error) {
 			Facts:       facts,
 			SensibleKey: t.sensibleKey,
 			HostKeyPin:  hostKeyPin(pinned, facts.ManagedHostKey),
+			KnownHosts:  knownHosts(repo.Inventory()),
 		}
 		resources, err := features.Resources(fh)
 		if err != nil {
@@ -122,6 +123,7 @@ func compiler(repo *config.Repo) func(target, host.Facts) (compiled, error) {
 						Facts:       facts,
 						SensibleKey: t.sensibleKey,
 						HostKeyPin:  fh.HostKeyPin,
+						KnownHosts:  fh.KnownHosts,
 					},
 				)
 			},

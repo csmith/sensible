@@ -223,6 +223,25 @@ func sshd(h Host) ([]host.Resource, error) {
 	return rs, nil
 }
 
+const sshKnownHostsFile = "/etc/ssh/ssh_known_hosts"
+
+// sshKnownHosts writes the file that OpenSSH clients read alongside each
+// user's known_hosts.
+func sshKnownHosts(h Host) ([]host.Resource, error) {
+	if !h.Config.SSHKnownHosts {
+		return nil, nil
+	}
+	return []host.Resource{
+		host.File{
+			Path:    sshKnownHostsFile,
+			Content: managedLines(h.KnownHosts),
+			Owner:   "root",
+			Group:   "root",
+			Mode:    0o644,
+		},
+	}, nil
+}
+
 // sshdLines are the lines of the sshd drop-ins: lines for the main one, and
 // listen for the one that says where sshd listens.
 func sshdLines(h Host) (lines, listen []string, err error) {

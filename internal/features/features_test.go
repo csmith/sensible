@@ -2114,6 +2114,7 @@ func TestResources_disownedMatchWhatFeaturesWrite(t *testing.T) {
 				h.Config.SSHD.AuthorizedKeys["root"] = config.Set{"ssh-ed25519 AAAA root"}
 				h.Config.Users["git"] = config.UserConfig{Home: "/var/lib/git"}
 				h.Config.SSHD.AuthorizedKeys["git"] = config.Set{"ssh-ed25519 AAAA git"}
+				h.Config.SSHKnownHosts = true
 				rs, err := Resources(h)
 				require.NoError(t, err)
 
@@ -3037,4 +3038,22 @@ func TestHostKeySwitch(t *testing.T) {
 	h.Config.SSHD.ManageHostKey = false
 	_, err = HostKeySwitch(h)
 	assert.Error(t, err)
+}
+
+func TestResources_sshKnownHosts(t *testing.T) {
+	h := testHost(archLinux)
+	h.KnownHosts = []string{"web1.example.com ssh-ed25519 AAAA"}
+
+	rs, err := Resources(h)
+	require.NoError(t, err)
+	assert.False(t, slices.ContainsFunc(rs, func(r host.Resource) bool { return r.ID() == "file:"+sshKnownHostsFile }))
+
+	h.Config.SSHKnownHosts = true
+	rs, err = Resources(h)
+	require.NoError(t, err)
+	i := slices.IndexFunc(rs, func(r host.Resource) bool { return r.ID() == "file:"+sshKnownHostsFile })
+	require.GreaterOrEqual(t, i, 0)
+	f := rs[i].(host.File)
+	assert.Equal(t, managedHeader+"web1.example.com ssh-ed25519 AAAA\n", f.Content)
+	assert.EqualValues(t, 0o644, f.Mode)
 }

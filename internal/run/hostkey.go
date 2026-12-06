@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"net"
 	"slices"
 	"strings"
 	"time"
@@ -72,6 +74,39 @@ func hostKeyPin(pinned []config.HostKey, managed string) features.HostKeyPin {
 		return features.HostKeyPinnedAlone
 	}
 	return features.HostKeyPinned
+}
+
+// knownHosts are the known_hosts lines for the pinned keys of the inventory's
+// hosts. Each host is listed under its address and DNS name, with the port
+// of its address, which is the only one its pins are known to be good for.
+func knownHosts(inv config.Inventory) []string {
+	var lines []string
+	for _, name := range slices.Sorted(maps.Keys(inv.Hosts)) {
+		entry := inv.Hosts[name]
+		addr, port, err := net.SplitHostPort(entry.Address)
+		if err != nil {
+			addr, port = entry.Address, "22"
+		}
+		var names []string
+		for _, n := range []string{addr, entry.DNSName} {
+			if n == "" {
+				continue
+			}
+			if port != "22" {
+				n = "[" + n + "]:" + port
+			}
+			if !slices.Contains(names, n) {
+				names = append(names, n)
+			}
+		}
+		if len(names) == 0 {
+			continue
+		}
+		for _, k := range entry.HostKeys {
+			lines = append(lines, strings.Join(names, ",")+" "+k.String())
+		}
+	}
+	return lines
 }
 
 func parseHostKey(line string) (ssh.PublicKey, error) {
