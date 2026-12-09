@@ -3,12 +3,12 @@ module chameth.com/sensible
 go 1.27.4
 
 require (
-	chameth.com/x v0.0.6
+	chameth.com/x v0.0.7
 	filippo.io/age v1.3.2
 	github.com/csmith/envflag/v2 v2.0.0
 	github.com/goccy/go-yaml v1.19.2
 	github.com/stretchr/testify v1.12.1
-	golang.org/x/crypto v0.58.0
+	golang.org/x/crypto v0.59.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.48.0
 )
