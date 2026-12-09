@@ -211,7 +211,12 @@ func (e *engine) applyOne(
 			res.Status, res.Error = StatusFailed, "recording what its change triggers: "+err.Error()
 			return res
 		}
-		if err := r.Apply(ctx, e.sys); err != nil {
+		if o, ok := r.(outputApplier); ok {
+			res.Output, err = o.applyOutput(ctx, e.sys)
+		} else {
+			err = r.Apply(ctx, e.sys)
+		}
+		if err != nil {
 			res.Status, res.Error = StatusFailed, err.Error()
 		} else {
 			res.Status = StatusChanged
@@ -239,6 +244,12 @@ func unsettledWarning(err error) string {
 // once they've been applied.
 type applyWarner interface {
 	appliedWarning(ctx context.Context, sys Sys) string
+}
+
+// outputApplier is implemented by resources whose output is shown once
+// they've been applied.
+type outputApplier interface {
+	applyOutput(ctx context.Context, sys Sys) (string, error)
 }
 
 // leftovers lists each Pruner's leftovers. Like check, it doesn't stop at

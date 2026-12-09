@@ -50,8 +50,9 @@ type Stack struct {
 	// Dirs are the directories within listed directories, by path relative
 	// to the stack's directory. Other directories are root:docker 0750.
 	Dirs map[string]Perms
-	// Migrations are in name order.
+	// Migrations and FirstStart are in name order.
 	Migrations []Migration
+	FirstStart []FirstStart
 	// CertPaths are the certificate files the stack refers to with !cert,
 	// which recreate it when they change.
 	CertPaths []string
@@ -67,6 +68,13 @@ type Migration struct {
 	// Secret is set when On comes from an !age or !generated tag.
 	Secret        bool
 	Before, After Command
+}
+
+// FirstStart is a command run once the stack is up, when it's started one of
+// its services for the first time.
+type FirstStart struct {
+	Name, Service string
+	Run           Command
 }
 
 // Parent is a parent role without a stack of its own that has migrations,
@@ -452,8 +460,15 @@ func (r *Repo) renderStack(
 		}
 		s.Files = append(s.Files, *env)
 	}
-	if s.Migrations, err = c.renderMigrations(e.migrations); err != nil {
+	stackOnly, err := decodeStackOnly(c.repo.keys.context(), e.stackOnly)
+	if err != nil {
+		return Stack{}, err
+	}
+	if s.Migrations, err = c.renderMigrations(stackOnly.Migrations); err != nil {
 		return Stack{}, fmt.Errorf("%s: %w", migrationsKey, err)
+	}
+	if s.FirstStart, err = renderFirstStart(stackOnly.FirstStart, body); err != nil {
+		return Stack{}, fmt.Errorf("%s: %w", firstStartKey, err)
 	}
 	s.CertPaths = c.certPaths
 
@@ -501,7 +516,7 @@ func (r *Repo) stackFile(def *stackDef, rel string, templater fileTemplater) (St
 // renderParent renders the migrations of a parent role without a stack.
 func (r *Repo) renderParent(role string, e expansion, certs []Cert) (Parent, error) {
 	// There's no stack to save its values with.
-	if tag := findTag(e.migrations, generatedTag); tag != nil {
+	if tag := findTag(e.stackOnly, generatedTag); tag != nil {
 		return Parent{}, nodeError(tag, generatedTag+" needs a stack, so can't be in a parent role's migrations")
 	}
 	p := Parent{Name: stackName(role)}
@@ -517,8 +532,11 @@ func (r *Repo) renderParent(role string, e expansion, certs []Cert) (Parent, err
 		placeholders: e.placeholders,
 		certs:        certs,
 	}
-	var err error
-	if p.Migrations, err = c.renderMigrations(e.migrations); err != nil {
+	stackOnly, err := decodeStackOnly(c.repo.keys.context(), e.stackOnly)
+	if err != nil {
+		return Parent{}, err
+	}
+	if p.Migrations, err = c.renderMigrations(stackOnly.Migrations); err != nil {
 		return Parent{}, fmt.Errorf("%s: %w", migrationsKey, err)
 	}
 	return p, nil
@@ -1049,7 +1067,17 @@ func (c *composeRenderer) secret(tag *ast.TagNode) (string, error) {
 	return plain, nil
 }
 
-const migrationsKey = "migrations"
+const (
+	migrationsKey = "migrations"
+	firstStartKey = "first_start"
+)
+
+// stackOnlyConfig is the settings of a role or partial file that belong to
+// its stack rather than the host's config.
+type stackOnlyConfig struct {
+	Migrations map[string]migrationConfig  `yaml:"migrations"`
+	FirstStart map[string]firstStartConfig `yaml:"first_start"`
+}
 
 // migrationConfig is a migration as a role or partial writes it.
 type migrationConfig struct {
@@ -1058,44 +1086,55 @@ type migrationConfig struct {
 	After  Command `yaml:"after"`
 }
 
-// splitMigrations separates a role or partial file's migrations, which
-// belong to its stack, from the settings merged into the host's config. The
-// migrations are returned as a mapping with only that key, or nil.
-func splitMigrations(node ast.Node) (ast.Node, ast.Node) {
+type firstStartConfig struct {
+	Service string  `yaml:"service"`
+	Run     Command `yaml:"run"`
+}
+
+// splitStackOnly separates a role or partial file's migrations and
+// first_start, which belong to its stack, from the settings merged into the
+// host's config. They're returned as a mapping with only those keys, or nil.
+func splitStackOnly(node ast.Node) (ast.Node, ast.Node) {
 	m, ok := node.(*ast.MappingNode)
 	if !ok {
 		return node, nil
 	}
 	rest := ast.Mapping(m.Start, m.IsFlowStyle)
-	var migrations ast.Node
+	var stackOnly *ast.MappingNode
 	for _, v := range m.Values {
-		if keyString(v.Key) == migrationsKey {
-			migrations = ast.Mapping(m.Start, false, v)
+		if k := keyString(v.Key); k != migrationsKey && k != firstStartKey {
+			rest.Values = append(rest.Values, v)
 			continue
 		}
-		rest.Values = append(rest.Values, v)
+		if stackOnly == nil {
+			stackOnly = ast.Mapping(m.Start, false)
+		}
+		stackOnly.Values = append(stackOnly.Values, v)
 	}
-	return rest, migrations
+	if stackOnly == nil {
+		return rest, nil
+	}
+	return rest, stackOnly
+}
+
+func decodeStackOnly(ctx context.Context, section ast.Node) (stackOnlyConfig, error) {
+	var s stackOnlyConfig
+	if section == nil {
+		return s, nil
+	}
+	if err := checkStackOnlyCommands(section); err != nil {
+		return s, err
+	}
+	err := decode(ctx, section, &s)
+	return s, err
 }
 
 var migrationName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
-func (c *composeRenderer) renderMigrations(section ast.Node) ([]Migration, error) {
-	if section == nil {
-		return nil, nil
-	}
-	if err := checkMigrationCommands(section); err != nil {
-		return nil, err
-	}
-	var s struct {
-		Migrations map[string]migrationConfig `yaml:"migrations"`
-	}
-	if err := decode(c.repo.keys.context(), section, &s); err != nil {
-		return nil, err
-	}
+func (c *composeRenderer) renderMigrations(migrations map[string]migrationConfig) ([]Migration, error) {
 	var out []Migration
-	for _, name := range slices.Sorted(maps.Keys(s.Migrations)) {
-		mc := s.Migrations[name]
+	for _, name := range slices.Sorted(maps.Keys(migrations)) {
+		mc := migrations[name]
 		if !migrationName.MatchString(name) {
 			return nil, fmt.Errorf("%q can't be a migration's name; use letters, digits, \"-\", \"_\" and \".\"", name)
 		}
@@ -1114,22 +1153,48 @@ func (c *composeRenderer) renderMigrations(section ast.Node) ([]Migration, error
 	return out, nil
 }
 
-// checkMigrationCommands rejects secrets in migrations' commands, which
-// would be shown in plans and process lists. Commands read them from the
-// stack's compose.env variables instead.
-func checkMigrationCommands(section ast.Node) error {
+// renderFirstStart checks the first_start actions against the services in
+// the stack's compose file, body.
+func renderFirstStart(actions map[string]firstStartConfig, body ast.Node) ([]FirstStart, error) {
+	services := map[string]bool{}
+	for _, svc := range composeValues(composeValue(body, "services")) {
+		services[keyString(svc.Key)] = true
+	}
+	var out []FirstStart
+	for _, name := range slices.Sorted(maps.Keys(actions)) {
+		a := actions[name]
+		switch {
+		case !migrationName.MatchString(name):
+			return nil, fmt.Errorf("%q can't be an action's name; use letters, digits, \"-\", \"_\" and \".\"", name)
+		case a.Service == "":
+			return nil, fmt.Errorf("%s needs service, the service whose first start runs it", name)
+		case len(a.Run) == 0:
+			return nil, fmt.Errorf("%s needs run, the command to run", name)
+		case !services[a.Service]:
+			return nil, fmt.Errorf("%s: the stack has no service %q", name, a.Service)
+		}
+		out = append(out, FirstStart{Name: name, Service: a.Service, Run: a.Run})
+	}
+	return out, nil
+}
+
+// checkStackOnlyCommands rejects secrets in migrations' and first_start's
+// commands, which would be shown in plans and process lists. Commands read
+// them from the stack's compose.env variables instead.
+func checkStackOnlyCommands(section ast.Node) error {
 	for _, m := range mappingValues(section) {
+		keys, what := []string{"before", "after"}, "a migration's commands"
+		if keyString(m.Key) == firstStartKey {
+			keys, what = []string{"run"}, "a first_start action's command"
+		}
 		for _, mv := range mappingValues(m.Value) {
 			for _, cmd := range mappingValues(mv.Value) {
-				if k := keyString(cmd.Key); k != "before" && k != "after" {
+				if !slices.Contains(keys, keyString(cmd.Key)) {
 					continue
 				}
 				for _, tag := range []string{ageTag, generatedTag} {
 					if t := findTag(cmd.Value, tag); t != nil {
-						return nodeError(
-							t,
-							"a migration's commands can't hold secrets; read them from compose.env's variables",
-						)
+						return nodeError(t, what+" can't hold secrets; read them from compose.env's variables")
 					}
 				}
 			}

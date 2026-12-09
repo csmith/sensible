@@ -879,6 +879,57 @@ func TestResources_stackMigrations(t *testing.T) {
 	)
 }
 
+func TestResources_stackFirstStart(t *testing.T) {
+	h := testHost(archLinux)
+	h.Config.Stacks = []config.Stack{
+		{
+			Name: "web",
+			Files: []config.StackFile{
+				{Path: "docker-compose.yml", Content: "services: {app: {}}\n"},
+			},
+			Migrations: []config.Migration{
+				{
+					Name:  "m",
+					On:    "x",
+					After: config.Command{"alter"},
+				},
+			},
+			FirstStart: []config.FirstStart{
+				{
+					Name:    "login",
+					Service: "app",
+					Run:     config.Command{"print-link"},
+				},
+			},
+		},
+	}
+	rs, err := Resources(h)
+	require.NoError(t, err)
+
+	got := ids(rs)
+	assert.Equal(
+		t,
+		[]string{"compose:/srv/compose/web", "migration-after:web/m", "first-start:web/login"},
+		got[slices.Index(got, "compose:/srv/compose/web"):slices.Index(got, "first-start:web/login")+1],
+		"actions run once the stack is up and migrated",
+	)
+	stack, ok := find[host.ComposeStack](rs, "compose:/srv/compose/web")
+	require.True(t, ok)
+	assert.Equal(t, map[string]string{"login": "app"}, stack.FirstStart)
+	action, ok := find[host.FirstStart](rs, "first-start:web/login")
+	require.True(t, ok)
+	assert.Equal(
+		t,
+		host.FirstStart{
+			Stack:   "/srv/compose/web",
+			Service: "app",
+			Name:    "login",
+			Run:     []string{"print-link"},
+		},
+		action,
+	)
+}
+
 func TestResources_parentMigrations(t *testing.T) {
 	h := testHost(archLinux)
 	compose := []config.StackFile{

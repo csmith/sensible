@@ -27,6 +27,8 @@
 - Add `keyboard`, to set an Arch host's keyboard layout
 - Roles can depend on other roles with `depends_on`, and wait until they're
   ready with `ready_when`
+- `first_start` runs a command when a stack's service starts for the first
+  time, and shows its output at the end of the run
 - Prune keeps what sensible put on a host by forgetting it (`f`), rather than
   ignoring it in the host's state file
 - Prune asks about unused generated secrets by name, such as

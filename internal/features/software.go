@@ -687,7 +687,7 @@ func stacks(h Host) ([]host.Resource, error) {
 func stack(s config.Stack) []host.Resource {
 	dir := s.Dir()
 	// Ahead of the stack's files, so a failure leaves the stack as it was.
-	rs := make([]host.Resource, 0, 2*len(s.Migrations)+2*len(s.Files)+3)
+	rs := make([]host.Resource, 0, 2*len(s.Migrations)+2*len(s.Files)+len(s.FirstStart)+3)
 	for _, m := range s.Migrations {
 		r := migration(m, host.PhaseBefore)
 		r.Stack = dir
@@ -729,11 +729,21 @@ func stack(s config.Stack) []host.Resource {
 	for _, path := range s.CertPaths {
 		watch = append(watch, host.File{Path: path}.ID())
 	}
-	rs = append(rs, host.ComposeStack{Dir: dir, Watch: watch})
+	cs := host.ComposeStack{Dir: dir, Watch: watch}
+	for _, a := range s.FirstStart {
+		if cs.FirstStart == nil {
+			cs.FirstStart = map[string]string{}
+		}
+		cs.FirstStart[a.Name] = a.Service
+	}
+	rs = append(rs, cs)
 	for _, m := range s.Migrations {
 		r := migration(m, host.PhaseAfter)
 		r.Stack = dir
 		rs = append(rs, r)
+	}
+	for _, a := range s.FirstStart {
+		rs = append(rs, host.FirstStart{Stack: dir, Service: a.Service, Name: a.Name, Run: a.Run})
 	}
 	return rs
 }

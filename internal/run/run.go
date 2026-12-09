@@ -580,6 +580,7 @@ func (r *Runner) Execute(ctx context.Context, targets []target, yes bool) error 
 			failed = true
 		}
 	}
+	out.appliedOutputs()
 	return failedErr(failed || anyFailed(runs))
 }
 

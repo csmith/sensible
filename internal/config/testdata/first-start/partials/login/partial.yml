@@ -1,0 +1,6 @@
+params:
+  service: tailscale
+first_start:
+  "{service}-login":
+    service: "{service}"
+    run: [sh, -c, 'docker compose logs {service} # {stack}']

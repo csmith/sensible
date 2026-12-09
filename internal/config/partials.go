@@ -612,7 +612,7 @@ func (r *Repo) partialSettings(role, file string, values map[string]ast.Node) (a
 	if err != nil {
 		return nil, err
 	}
-	settings, _ := splitMigrations(filled)
+	settings, _ := splitStackOnly(filled)
 	if err := checkStackTags(settings); err != nil {
 		return nil, err
 	}

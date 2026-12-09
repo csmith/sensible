@@ -117,6 +117,9 @@ type renderer struct {
 	// the WrittenRecords changed without their files, shown as a total.
 	changed map[*hostRun]map[string]bool
 	records map[*hostRun]int
+	// outputs are what changed resources printed, shown once every host
+	// has finished.
+	outputs []appliedOutput
 
 	// live is set on a terminal, where unfinished tasks are drawn below
 	// everything else and redrawn as they change.
@@ -628,6 +631,9 @@ func (r *renderer) applied(h *hostRun, a host.Applied) {
 		} else {
 			r.applyLineLocked(h, r.p.ok("✓")+" "+name)
 		}
+		if strings.TrimSpace(a.Output) != "" {
+			r.outputs = append(r.outputs, appliedOutput{host: h.name, name: name, text: a.Output})
+		}
 		if a.Warning != "" {
 			r.applyLineLocked(h, r.p.change("!")+" "+name)
 			for _, l := range indent(a.Warning, "  ") {
@@ -645,6 +651,27 @@ func (r *renderer) applied(h *hostRun, a host.Applied) {
 			r.applyLineLocked(h, l)
 		}
 	default:
+	}
+}
+
+type appliedOutput struct {
+	host, name, text string
+}
+
+// appliedOutputs shows what changed resources printed, such as a first-start
+// action's login link, where it won't be lost among the rest of the output.
+func (r *renderer) appliedOutputs() {
+	r.lock()
+	outputs := r.outputs
+	r.outputs = nil
+	r.unlock()
+	if len(outputs) == 0 {
+		return
+	}
+	r.section("Output")
+	for _, o := range outputs {
+		r.item(o.host + ": " + o.name)
+		r.item(indent(o.text, "  ")...)
 	}
 }
 

@@ -153,3 +153,34 @@ migrations:
 
 Migrations can come from partials as well, and the records of migrations
 nothing declares any more are forgotten.
+
+## First-start actions
+
+`first_start` runs a command once the stack is up, when bringing it up
+started one of its services for the first time, and shows what the command
+printed at the end of the run, after every host's results. It suits a
+service that logs something you need to act on when it's new, such as a
+login link. Each action has `service`, a service in the stack's compose file,
+and `run`, the command.
+
+```yaml
+# roles/app/role.yml
+first_start:
+  login-link:
+    service: app
+    run: [sh, -c, "timeout 60 docker compose logs -f app | grep -m1 -o 'https://login\\.example\\.com/[^ ]*'"]
+```
+
+An action runs when its service had no container before the stack was
+brought up: on a new stack, or when the service is added to a stack that's
+already running. A service whose container already exists never runs its
+actions, even when the stack is recreated or the action is new. Nothing
+records that an action has run, so if the service's container goes, such as
+when the stack is taken down by hand, its actions run again the next time
+it's brought up, and they should be harmless to repeat.
+
+The plan shows the actions that will run with the stack's changes. Like a
+migration's `after`, an action runs in the stack's directory with the
+variables from its `.env`, its command can't hold secrets, and if it fails it
+runs again on the next apply. Names are letters, digits, `-`, `_` and `.`.
+Actions can come from partials too, using their placeholders.

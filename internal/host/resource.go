@@ -154,6 +154,7 @@ var resourceTypes = registry(
 	Ready{},
 	OwnedDir{},
 	ComposeStack{},
+	FirstStart{},
 	ComposeProjects{},
 	Volumes{},
 	Migration{},
@@ -509,6 +510,10 @@ type ComposeStack struct {
 	// any of them changed earlier in the run, or since the stack was last
 	// applied, the whole stack is recreated.
 	Watch []string `json:"watch"`
+	// FirstStart are the services of the stack's FirstStart actions, by the
+	// actions' names. Bringing the stack up owes the actions whose service
+	// has no container yet, which run them.
+	FirstStart map[string]string `json:"first_start,omitempty"`
 }
 
 // ComposeProjects takes down and removes each project directory in Path

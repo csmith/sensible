@@ -21,26 +21,124 @@ const ComposeFile = "docker-compose.yml"
 // differently. Instead, a stack is in sync if every service has its
 // containers running, and recreated whenever its files change.
 func (r ComposeStack) Check(ctx context.Context, sys Sys) (Change, error) {
+	var diff strings.Builder
 	switch now, owed := state(ctx).triggered(r.ID(), r.Watch); {
 	case now:
-		return drift("recreate, as its files change\n"), nil
+		diff.WriteString("recreate, as its files change\n")
 	case owed:
-		return drift("recreate, owed from an earlier change\n"), nil
+		diff.WriteString("recreate, owed from an earlier change\n")
+	default:
+		d, err := r.containerDiff(ctx, sys)
+		if err != nil {
+			return Change{}, err
+		}
+		diff.WriteString(d)
 	}
-	diff, err := r.containerDiff(ctx, sys)
+	if diff.Len() == 0 {
+		return Change{InSync: true}, nil
+	}
+	starting, err := r.firstStarts(ctx, sys)
 	if err != nil {
 		return Change{}, err
 	}
-	return Change{InSync: diff == "", Diff: diff}, nil
+	for _, name := range starting {
+		fmt.Fprintf(&diff, "then run %s, as %s starts for the first time\n", name, r.FirstStart[name])
+	}
+	return drift(diff.String()), nil
 }
 
 func (r ComposeStack) Apply(ctx context.Context, sys Sys) error {
+	// Owed before the stack is brought up, after which the services have
+	// containers, so a failure from here on can't lose them.
+	starting, err := r.firstStarts(ctx, sys)
+	if err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(starting))
+	for _, name := range starting {
+		ids = append(ids, FirstStart{Stack: r.Dir, Name: name}.ID())
+	}
+	if err := state(ctx).owed.owe(sys, ids, nil); err != nil {
+		return err
+	}
 	mode := "--no-recreate"
 	if r.filesChanged(ctx) {
 		mode = "--force-recreate"
 	}
-	_, err := runOK(ctx, sys, r.compose("up", "--detach", mode, "--remove-orphans"))
+	_, err = runOK(ctx, sys, r.compose("up", "--detach", mode, "--remove-orphans"))
 	return err
+}
+
+// firstStarts are the names of the FirstStart actions whose services have no
+// container, in name order. A host without Docker has no containers.
+func (r ComposeStack) firstStarts(ctx context.Context, sys Sys) ([]string, error) {
+	if len(r.FirstStart) == 0 {
+		return nil, nil
+	}
+	containers, err := listContainers(ctx, sys)
+	if err != nil && !errors.Is(err, exec.ErrNotFound) {
+		return nil, err
+	}
+	existing := map[string]bool{}
+	for _, c := range containers {
+		if c.project == filepath.Base(r.Dir) && !c.oneOff {
+			existing[c.service] = true
+		}
+	}
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(r.FirstStart)) {
+		if !existing[r.FirstStart[name]] {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+// FirstStart runs a command once its stack is up, when bringing the stack up
+// started its service for the first time. The ComposeStack before it owes it
+// then, so one that fails runs again on the next apply.
+type FirstStart struct {
+	// Stack is the stack's directory, where Run runs with the variables in
+	// its .env.
+	Stack   string   `json:"stack"`
+	Service string   `json:"service"`
+	Name    string   `json:"name"`
+	Run     []string `json:"run"`
+}
+
+func (r FirstStart) ID() string { return "first-start:" + filepath.Base(r.Stack) + "/" + r.Name }
+
+func (r FirstStart) Check(ctx context.Context, _ Sys) (Change, error) {
+	if !state(ctx).owed.triggers[r.ID()] {
+		return Change{InSync: true}, nil
+	}
+	return drift("run, as " + r.Service + " has started for the first time\n"), nil
+}
+
+func (r FirstStart) Apply(ctx context.Context, sys Sys) error {
+	_, err := r.applyOutput(ctx, sys)
+	return err
+}
+
+// applyOutput runs the command, returning what it wrote to stdout.
+func (r FirstStart) applyOutput(ctx context.Context, sys Sys) (string, error) {
+	env, err := stackEnv(sys, r.Stack)
+	if err != nil {
+		return "", err
+	}
+	res, err := sys.Run(ctx, Cmd{Argv: r.Run, Env: env, Dir: r.Stack})
+	if err != nil {
+		return "", err
+	}
+	out := lastOf(res.Stdout)
+	if res.Code != 0 {
+		err := fmt.Errorf("exited with status %d", res.Code)
+		if stderr := lastOf(strings.TrimSpace(res.Stderr)); stderr != "" {
+			err = fmt.Errorf("%w: %s", err, stderr)
+		}
+		return out, err
+	}
+	return out, nil
 }
 
 func (r ComposeStack) filesChanged(ctx context.Context) bool {

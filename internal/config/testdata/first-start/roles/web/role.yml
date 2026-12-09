@@ -1,0 +1,3 @@
+partials: [{partial: login, service: app}]
+first_start:
+  hello: {service: app, run: [echo, hi]}

@@ -1373,6 +1373,101 @@ func TestHostConfig_migrationErrors(t *testing.T) {
 	}
 }
 
+func TestHostConfig_firstStart(t *testing.T) {
+	c, err := newTestRepo(t, readTestTree(t, "first-start")).open(t).HostConfig("alpha", "debian")
+
+	require.NoError(t, err)
+	require.Len(t, c.Stacks, 1)
+	assert.Equal(
+		t,
+		[]FirstStart{
+			{
+				Name:    "app-login",
+				Service: "app",
+				Run:     Command{"sh", "-c", "docker compose logs app # web"},
+			},
+			{
+				Name:    "hello",
+				Service: "app",
+				Run:     Command{"echo", "hi"},
+			},
+		},
+		c.Stacks[0].FirstStart,
+	)
+}
+
+func TestHostConfig_firstStartErrors(t *testing.T) {
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{
+			"no stack",
+			map[string]string{
+				"roles/web/role.yml":           "first_start:\n  a: {service: app, run: [true]}\n",
+				"roles/web/docker-compose.yml": "",
+			},
+			"first_start only works in a role with a stack",
+		},
+		{
+			"unknown service",
+			map[string]string{"roles/web/role.yml": "first_start:\n  a: {service: db, run: [true]}\n"},
+			`first_start: a: the stack has no service "db"`,
+		},
+		{
+			"no service",
+			map[string]string{"roles/web/role.yml": "first_start:\n  a: {run: [true]}\n"},
+			"a needs service",
+		},
+		{
+			"no run",
+			map[string]string{"roles/web/role.yml": "first_start:\n  a: {service: app}\n"},
+			"a needs run",
+		},
+		{
+			"bad name",
+			map[string]string{"roles/web/role.yml": "first_start:\n  a/b: {service: app, run: [true]}\n"},
+			`"a/b" can't be an action's name`,
+		},
+		{
+			"secret in the command",
+			map[string]string{"roles/web/role.yml": "first_start:\n  a: {service: app, run: [echo, !generated x]}\n"},
+			"a first_start action's command can't hold secrets",
+		},
+		{
+			"partial and role set an action differently",
+			map[string]string{
+				"partials/x/partial.yml": "first_start:\n  a: {service: app, run: [one]}\n",
+				"roles/web/role.yml":     "partials: [{partial: x}]\nfirst_start:\n  a: {service: app, run: [two]}\n",
+			},
+			"set first_start.a.run differently",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(
+			tt.name,
+			func(t *testing.T) {
+				files := map[string]string{
+					"hosts.d/hosts.yml":            "alpha:\n  roles: {web: }\n",
+					"roles/web/docker-compose.yml": "services:\n  app: {}\n",
+				}
+				maps.Copy(files, tt.files)
+				if files["roles/web/docker-compose.yml"] == "" {
+					delete(files, "roles/web/docker-compose.yml")
+				}
+				_, err := newTestRepo(t, files).open(t).HostConfig("alpha", "debian")
+				require.ErrorContains(t, err, tt.want)
+			},
+		)
+	}
+
+	files := readTestTree(t, "parent-migrations")
+	files["roles/group/role.yml"] = "children: [one, two, plain]\nfirst_start:\n  a: {service: app, run: [true]}\n"
+	_, err := newTestRepo(t, files).open(t).HostConfig("alpha", "debian")
+	require.ErrorContains(t, err, "first_start only works in a role with a stack")
+}
+
 func TestHostConfig_parentMigrations(t *testing.T) {
 	files := readTestTree(t, "parent-migrations")
 	c, err := newTestRepo(t, files).open(t).HostConfig("alpha", "debian")

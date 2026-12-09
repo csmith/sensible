@@ -98,7 +98,7 @@ func mergeSequence(lower, upper *ast.SequenceNode, replace bool) ast.Node {
 // with "*" for any map key.
 var atomicLists = append(
 	commandPaths(reflect.TypeFor[Config](), nil),
-	commandPaths(reflect.TypeFor[map[string]migrationConfig](), []string{migrationsKey})...,
+	commandPaths(reflect.TypeFor[stackOnlyConfig](), nil)...,
 )
 
 func commandPaths(t reflect.Type, path []string) [][]string {

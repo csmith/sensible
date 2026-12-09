@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -339,4 +340,119 @@ func TestDockerNetworks_NothingWithoutDocker(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.True(t, change.InSync)
+}
+
+// firstStartStack scripts a stack with one service, app, whose container
+// exists once the stack has been brought up, and a first-start action for
+// it that runs print-link. It returns the stack's resources with the given
+// compose file.
+func firstStartStack(t *testing.T, sys *testSys) func(compose string) ResourceList {
+	up := false
+	sys.commands["docker compose *"] = func(c Cmd) Result {
+		if slices.Contains(c.Argv, "up") {
+			up = true
+		}
+		return Result{Stdout: `{"name": "web", "services": {"app": {}}}`}
+	}
+	sys.commands["docker ps *"] = func(Cmd) Result {
+		if !up {
+			return Result{}
+		}
+		return Result{Stdout: "web\tapp\tFalse\trunning\tUp 1 second\n"}
+	}
+	require.NoError(t, os.MkdirAll(sys.path("/srv/compose/web"), 0o755))
+	return func(compose string) ResourceList {
+		file := File{Path: "/srv/compose/web/docker-compose.yml", Content: compose}
+		return ResourceList{
+			file,
+			ComposeStack{
+				Dir:        "/srv/compose/web",
+				Watch:      []string{file.ID()},
+				FirstStart: map[string]string{"login-link": "app"},
+			},
+			FirstStart{
+				Stack:   "/srv/compose/web",
+				Service: "app",
+				Name:    "login-link",
+				Run:     []string{"print-link"},
+			},
+		}
+	}
+}
+
+func TestFirstStart_RunsWhenItsServiceStartsForTheFirstTime(t *testing.T) {
+	sys := newTestSys(t)
+	sys.write("/srv/compose/web/.env", "LOGIN='https://login.example.com'\n")
+	var cmd Cmd
+	sys.commands["print-link"] = func(c Cmd) Result {
+		cmd = c
+		return Result{Stdout: c.Env["LOGIN"] + "/abc\n", Stderr: "waiting for logs"}
+	}
+	stack := firstStartStack(t, sys)
+
+	checked, applied := run(t, sys, stack("services: {app: {}}\n"))
+
+	assert.Equal(
+		t,
+		"recreate, as its files change\nthen run login-link, as app starts for the first time\n",
+		checked[1].Diff,
+	)
+	assert.Equal(t, StatusInSync, checked[2].Status, "it's shown with the stack")
+	assert.Equal(t, StatusChanged, applied[2].Status, applied[2].Error)
+	assert.Equal(t, "https://login.example.com/abc\n", applied[2].Output)
+	assert.Equal(t, "/srv/compose/web", cmd.Dir)
+
+	sys.ran = nil
+	checked, applied = run(t, sys, stack("services: {app: {image: x}}\n"))
+	assert.Equal(t, "recreate, as its files change\n", checked[1].Diff, "app already has a container")
+	assert.Equal(t, StatusInSync, applied[2].Status)
+	assert.NotContains(t, sys.ran, "cd /srv/compose/web && print-link")
+}
+
+func TestFirstStart_FailureIsRunAgainNextTime(t *testing.T) {
+	sys := newTestSys(t)
+	sys.commands["print-link"] = func(Cmd) Result {
+		return Result{
+			Stdout: "partial\n",
+			Stderr: "timed out\n",
+			Code:   124,
+		}
+	}
+	list := firstStartStack(t, sys)("services: {app: {}}\n")
+
+	_, applied := run(t, sys, list)
+	assert.Equal(t, StatusFailed, applied[2].Status)
+	assert.Equal(t, "exited with status 124: timed out", applied[2].Error)
+	assert.Equal(t, "partial\n", applied[2].Output)
+
+	sys.on("print-link", "https://login.example.com/abc\n", 0)
+	checked, applied := run(t, sys, list)
+	assert.Equal(t, StatusInSync, checked[1].Status)
+	assert.Equal(t, "run, as app has started for the first time\n", checked[2].Diff)
+	assert.Equal(t, StatusChanged, applied[2].Status)
+
+	checked, _ = run(t, sys, list)
+	assert.Equal(t, StatusInSync, checked[2].Status, "it's no longer owed once it's succeeded")
+}
+
+func TestComposeStack_PlansFirstStartsWithoutDocker(t *testing.T) {
+	sys := newTestSys(t)
+	st := newRunState()
+	st.modified["file:/srv/compose/web/docker-compose.yml"] = true
+	r := ComposeStack{
+		Dir:        "/srv/compose/web",
+		Watch:      []string{"file:/srv/compose/web/docker-compose.yml"},
+		FirstStart: map[string]string{"b": "worker", "a": "app"},
+	}
+
+	change, err := r.Check(withRunState(context.Background(), st), sys)
+
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		"recreate, as its files change\n"+
+			"then run a, as app starts for the first time\n"+
+			"then run b, as worker starts for the first time\n",
+		change.Diff,
+	)
 }

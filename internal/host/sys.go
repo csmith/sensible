@@ -1047,6 +1047,12 @@ func output(res Result) string {
 	if out == "" {
 		out = strings.TrimSpace(res.Stdout)
 	}
+	return lastOf(out)
+}
+
+// lastOf cuts a command's output to its end, so a long one isn't all sent
+// to the controller.
+func lastOf(out string) string {
 	const limit = 4000
 	if len(out) > limit {
 		out = "…" + out[len(out)-limit:]

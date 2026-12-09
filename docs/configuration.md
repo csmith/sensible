@@ -83,8 +83,8 @@ Each module is documented on its own page:
   `remove`
 - [Files](files.md): `files`, `snippets`, `directories`, `checkouts` and
   `leftovers`
-- [Compose stacks](stacks.md): the role's `docker-compose.yml`, `compose` and
-  `migrations`
+- [Compose stacks](stacks.md): the role's `docker-compose.yml`, `compose`,
+  `migrations` and `first_start`
 - [Backups](backups.md): `backups` and `restic`
 - [Certificates](certificates.md): `certs`
 - [OIDC](oidc.md): `oidc_clients` and `oidc_apis`

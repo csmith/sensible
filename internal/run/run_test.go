@@ -1238,6 +1238,35 @@ func TestRendererIndentsMultiLineApplyErrors(t *testing.T) {
 	)
 }
 
+func TestRendererShowsOutputOnceEveryHostHasApplied(t *testing.T) {
+	var buf bytes.Buffer
+	r := newRenderer(&buf)
+	acidburn, smarts := &hostRun{name: "acidburn"}, &hostRun{name: "smarts"}
+
+	r.applied(acidburn, host.Applied{ID: "first-start:web/login", Status: host.StatusChanged, Output: "https://a\n"})
+	r.applied(smarts, host.Applied{ID: "first-start:web/login", Status: host.StatusChanged, Output: "https://s\nok\n"})
+	r.applied(smarts, host.Applied{ID: "first-start:web/quiet", Status: host.StatusChanged, Output: "\n"})
+	r.applyDone(acidburn)
+	r.applyDone(smarts)
+	r.appliedOutputs()
+
+	assert.Equal(
+		t,
+		"> Applying changes on acidburn\n"+
+			"  ✓ first-start web/login\n"+
+			"> Applying changes on smarts\n"+
+			"  ✓ first-start web/login\n"+
+			"  ✓ first-start web/quiet\n"+
+			"> Output\n"+
+			"  acidburn: first-start web/login\n"+
+			"    https://a\n"+
+			"  smarts: first-start web/login\n"+
+			"    https://s\n"+
+			"    ok\n",
+		buf.String(),
+	)
+}
+
 func TestPaletteFailureColoursEachLine(t *testing.T) {
 	assert.Equal(t, []string{"\x1b[31m✗ a\x1b[0m", "\x1b[31m  b\x1b[0m"}, palette(true).failure("a\nb"))
 }

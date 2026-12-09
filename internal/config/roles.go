@@ -99,7 +99,7 @@ func (r *Repo) hostConfig(name, osFamily string, only []string, reuse reused) (C
 		if err := values.resolve(role, e.node); err != nil {
 			return Config{}, fmt.Errorf("%s: %w", name, err)
 		}
-		if _, ok := r.stacks[role]; ok || e.migrations != nil {
+		if _, ok := r.stacks[role]; ok || e.stackOnly != nil {
 			expansions[role] = e
 		}
 		if err := checkConflicts("role "+role, e.node, set); err != nil {
@@ -333,9 +333,9 @@ type expansion struct {
 	partials []map[string]ast.Node
 	// env is the stack's compose.env, merged over its partials'.
 	env ast.Node
-	// migrations are the stack's migrations, merged over its partials', as
-	// a mapping with only the migrations key.
-	migrations ast.Node
+	// stackOnly are the stack's migrations and first_start, merged over its
+	// partials', as a mapping with only those keys.
+	stackOnly ast.Node
 	// placeholders fill the stack's compose file.
 	placeholders roleFiller
 	ordering     roleOrdering
@@ -417,22 +417,36 @@ func (r *Repo) expandRole(host hostNames, role, osFamily string, params RolePara
 	if err != nil {
 		return expansion{}, err
 	}
-	merged, migrations := splitMigrations(merged)
-	if _, ok := r.stacks[role]; !ok && migrations != nil && len(r.roles[role]) == 0 {
-		return expansion{}, fmt.Errorf(
-			"%s: migrations only work in a role with a stack or children",
-			r.path("roles", role),
-		)
+	merged, stackOnly := splitStackOnly(merged)
+	if err := r.checkStackOnly(role, stackOnly); err != nil {
+		return expansion{}, err
 	}
 	return expansion{
 		node:         merged,
 		params:       values,
 		partials:     partials,
 		env:          env,
-		migrations:   migrations,
+		stackOnly:    stackOnly,
 		placeholders: placeholders,
 		ordering:     ordering,
 	}, nil
+}
+
+// checkStackOnly rejects first_start in a role without a stack, and
+// migrations in one without a stack or children.
+func (r *Repo) checkStackOnly(role string, stackOnly ast.Node) error {
+	if _, ok := r.stacks[role]; ok {
+		return nil
+	}
+	for _, v := range mappingValues(stackOnly) {
+		switch {
+		case keyString(v.Key) == firstStartKey:
+			return fmt.Errorf("%s: first_start only works in a role with a stack", r.path("roles", role))
+		case len(r.roles[role]) == 0:
+			return fmt.Errorf("%s: migrations only work in a role with a stack or children", r.path("roles", role))
+		}
+	}
+	return nil
 }
 
 // roleFiles are the role's files that apply to a host: its role.yml, then
@@ -651,7 +665,7 @@ func sequenceValues(node ast.Node) []ast.Node {
 // checkLayer checks a role file's settings, with its parameters' values,
 // alone, so errors name the file at fault. It resolves its !vhost tags.
 func (r *Repo) checkLayer(node ast.Node) error {
-	settings, _ := splitMigrations(node)
+	settings, _ := splitStackOnly(node)
 	if err := checkStackTags(settings); err != nil {
 		return err
 	}
