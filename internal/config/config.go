@@ -574,6 +574,20 @@ func (s *ClientSecret) UnmarshalYAML(ctx context.Context, node ast.Node) error {
 
 func (s ClientSecret) IsZero() bool { return s.generated == "" && s.secret.IsZero() }
 
+// Placeholder stands in for the secret without revealing it: the !generated
+// value's name, or the !age secret's Placeholder. It's empty if there's no
+// secret.
+func (s ClientSecret) Placeholder() string {
+	switch {
+	case s.generated != "":
+		return generatedPlaceholder(s.generated)
+	case !s.secret.IsZero():
+		return s.secret.Placeholder()
+	default:
+		return ""
+	}
+}
+
 // finishOIDCClients sets the OIDC clients' secrets, from the stacks that
 // generated them or by revealing them, checks the clients, and fills in
 // their default names.

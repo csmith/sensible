@@ -22,6 +22,7 @@
 - Pocket ID can be told which client metadata documents to accept, and APIs
   can grant access to every client registered with one
 - Hosts that share an OIDC client can be applied one at a time
+- `sensible render` shows each host's OIDC clients and APIs
 - `files` can `reload` or `restart` systemd units when they change
 - Add `keyboard`, to set an Arch host's keyboard layout
 - Roles can depend on other roles with `depends_on`, and wait until they're

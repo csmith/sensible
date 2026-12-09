@@ -214,8 +214,9 @@ gone.
 
 `sensible render [hosts...]` prints everything a host should have, as apply
 would make it, without changing anything: each file with its content and
-ownership, and every other resource on a line. `--json` prints the resources
-as JSON instead.
+ownership, and every other resource on a line, followed by the host's [OIDC
+clients and APIs](oidc.md), with each client's secret shown as a placeholder.
+`--json` prints them as JSON instead.
 
 Render connects to the hosts for their facts. `--facts <file>` reads them
 from a file as `sensible facts` prints them, so a configuration can be

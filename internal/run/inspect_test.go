@@ -2,6 +2,8 @@ package run
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/goccy/go-yaml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -313,4 +316,88 @@ func TestRender_connectingNeedsTheIdentity(t *testing.T) {
 	err := Render(t.Context(), RenderOptions{ConfigDir: dir}, &bytes.Buffer{})
 
 	assert.ErrorContains(t, err, "use --facts")
+}
+
+func TestRunnerRender_showsOIDCClientsAndAPIsWithoutSecrets(t *testing.T) {
+	var client config.OIDCClientConfig
+	require.NoError(t, yaml.Unmarshal([]byte("secret: !generated oidc_secret\n"), &client))
+	client.Name = "App"
+	client.CallbackURLs = config.Set{"https://app.example.com/callback"}
+	client.SecretValue = "a secret that must not be shown"
+	client.Logo, client.LogoData = "/config/roles/app/files/app.svg", []byte("<svg/>")
+	f := newRunnerFixture(t, nil)
+	f.runner.Compile = func(target, host.Facts) (compiled, error) {
+		return compiled{
+			oidcClients: map[string]config.OIDCClientConfig{"app": client},
+			oidcAPIs: map[string]config.OIDCAPIConfig{
+				"https://api.example.com": {
+					Name: "API",
+					Permissions: map[string]config.OIDCPermissionConfig{
+						"read": {Name: "Read"},
+					},
+					Clients: map[string]config.Set{
+						"backup": nil,
+					},
+					Users: map[string]config.Set{
+						"app": {"read"},
+					},
+				},
+			},
+		}, nil
+	}
+	facts := map[string]host.Facts{
+		"acidburn": {},
+	}
+	var text, js bytes.Buffer
+
+	require.NoError(
+		t,
+		f.runner.Render(
+			t.Context(),
+			[]target{
+				{name: "acidburn"},
+			},
+			facts,
+			&text,
+			false,
+		),
+	)
+	require.NoError(
+		t,
+		f.runner.Render(
+			t.Context(),
+			[]target{
+				{name: "acidburn"},
+			},
+			facts,
+			&js,
+			true,
+		),
+	)
+
+	logo := sha256.Sum256([]byte("<svg/>"))
+	assert.Equal(
+		t,
+		"acidburn\n"+
+			`  oidc-client app  {"name":"App","callback_urls":["https://app.example.com/callback"],`+
+			`"secret":"<generated:oidc_secret>","logo":"sha256:`+hex.EncodeToString(logo[:8])+`"}`+"\n"+
+			`  oidc-api https://api.example.com  {"name":"API","permissions":{"read":{"name":"Read"}},`+
+			`"clients":{"backup":[]},"users":{"app":["read"]}}`+"\n",
+		text.String(),
+	)
+	assert.NotContains(t, js.String(), "a secret that must not be shown")
+	var got map[string][]map[string]any
+	require.NoError(t, json.Unmarshal(js.Bytes(), &got))
+	require.Len(t, got["acidburn"], 2)
+	assert.Equal(t, "OIDCClient", got["acidburn"][0]["type"])
+	assert.Equal(t, "oidc-client:app", got["acidburn"][0]["id"])
+	assert.Equal(t, "<generated:oidc_secret>", got["acidburn"][0]["secret"])
+	assert.Equal(t, "OIDCAPI", got["acidburn"][1]["type"])
+	assert.Equal(
+		t,
+		map[string]any{
+			"app": []any{"read"},
+		},
+		got["acidburn"][1]["users"],
+	)
 }

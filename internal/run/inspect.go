@@ -3,14 +3,17 @@ package run
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 
 	"filippo.io/age/armor"
@@ -192,6 +195,7 @@ func (r *Runner) Render(
 			var c compiled
 			c, h.err = r.Compile(h.target, h.facts)
 			h.resources = c.resources
+			h.oidcClients, h.oidcAPIs = c.oidcClients, c.oidcAPIs
 		}
 		if h.err != nil {
 			status.line(status.p.failure(h.name + ": " + h.err.Error())...)
@@ -202,9 +206,18 @@ func (r *Runner) Render(
 			if err != nil {
 				return err
 			}
+			for _, e := range oidcEntries(h.oidcClients, h.oidcAPIs) {
+				fields, err := jsonFields(e.fields)
+				if err != nil {
+					return err
+				}
+				fields["type"], fields["id"] = e.typ, e.id
+				entries = append(entries, fields)
+			}
 			rendered[h.name] = entries
 		} else {
 			writeResources(&text, h.name, h.resources)
+			writeOIDC(&text, h.oidcClients, h.oidcAPIs)
 		}
 	}
 
@@ -226,7 +239,7 @@ func (r *Runner) Render(
 func resourceEntries(resources host.ResourceList) ([]map[string]any, error) {
 	entries := make([]map[string]any, 0, len(resources))
 	for _, res := range resources {
-		fields, err := resourceFields(res)
+		fields, err := jsonFields(res)
 		if err != nil {
 			return nil, err
 		}
@@ -237,8 +250,8 @@ func resourceEntries(resources host.ResourceList) ([]map[string]any, error) {
 	return entries, nil
 }
 
-func resourceFields(res host.Resource) (map[string]any, error) {
-	b, err := json.Marshal(res)
+func jsonFields(v any) (map[string]any, error) {
+	b, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
 	}
@@ -284,7 +297,7 @@ func writeResources(w *strings.Builder, name string, resources host.ResourceList
 // doesn't already show.
 func resourceLine(res host.Resource) string {
 	id := res.ID()
-	fields, err := resourceFields(res)
+	fields, err := jsonFields(res)
 	if err != nil {
 		return displayID(id) + "  " + err.Error()
 	}
@@ -301,13 +314,117 @@ func resourceLine(res host.Resource) string {
 	if len(fields) == 0 {
 		return displayID(id)
 	}
+	return displayID(id) + "  " + compactJSON(fields)
+}
+
+func compactJSON(v any) string {
 	var b strings.Builder
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(fields); err != nil {
-		return displayID(id) + "  " + err.Error()
+	if err := enc.Encode(v); err != nil {
+		return err.Error()
 	}
-	return displayID(id) + "  " + strings.TrimSuffix(b.String(), "\n")
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// writeOIDC writes a host's OIDC clients and APIs one line each, after its
+// resources.
+func writeOIDC(w *strings.Builder, clients map[string]config.OIDCClientConfig, apis map[string]config.OIDCAPIConfig) {
+	for _, e := range oidcEntries(clients, apis) {
+		w.WriteString(itemIndent + displayID(e.id) + "  " + compactJSON(e.fields) + "\n")
+	}
+}
+
+type oidcEntry struct {
+	typ, id string
+	fields  any
+}
+
+// oidcEntries are the OIDC clients and APIs as render shows them, sorted by
+// ID, with secrets as placeholders and logos as hashes of their contents.
+func oidcEntries(clients map[string]config.OIDCClientConfig, apis map[string]config.OIDCAPIConfig) []oidcEntry {
+	type client struct {
+		Name               string   `json:"name"`
+		CallbackURLs       []string `json:"callback_urls,omitempty"`
+		LogoutCallbackURLs []string `json:"logout_callback_urls,omitempty"`
+		Public             bool     `json:"public,omitempty"`
+		PKCE               bool     `json:"pkce,omitempty"`
+		SkipConsent        bool     `json:"skip_consent,omitempty"`
+		Groups             []string `json:"groups,omitempty"`
+		Secret             string   `json:"secret,omitempty"`
+		LaunchURL          string   `json:"launch_url,omitempty"`
+		Logo               string   `json:"logo,omitempty"`
+		DarkLogo           string   `json:"dark_logo,omitempty"`
+	}
+	type permission struct {
+		Name        string `json:"name"`
+		Description string `json:"description,omitempty"`
+	}
+	type api struct {
+		Name                    string                `json:"name"`
+		Permissions             map[string]permission `json:"permissions,omitempty"`
+		Clients                 map[string][]string   `json:"clients,omitempty"`
+		Users                   map[string][]string   `json:"users,omitempty"`
+		MetadataDocumentClients *[]string             `json:"metadata_document_clients,omitempty"`
+	}
+	entries := make([]oidcEntry, 0, len(clients)+len(apis))
+	for _, id := range slices.Sorted(maps.Keys(clients)) {
+		c := clients[id]
+		entries = append(entries, oidcEntry{
+			typ: "OIDCClient",
+			id:  "oidc-client:" + id,
+			fields: client{
+				Name:               c.Name,
+				CallbackURLs:       c.CallbackURLs,
+				LogoutCallbackURLs: c.LogoutCallbackURLs,
+				Public:             c.Public,
+				PKCE:               c.PKCE,
+				SkipConsent:        c.SkipConsent,
+				Groups:             c.Groups,
+				Secret:             c.Secret.Placeholder(),
+				LaunchURL:          c.LaunchURL,
+				Logo:               logoHash(c.Logo, c.LogoData),
+				DarkLogo:           logoHash(c.DarkLogo, c.DarkLogoData),
+			},
+		})
+	}
+	for _, id := range slices.Sorted(maps.Keys(apis)) {
+		a := apis[id]
+		e := api{Name: a.Name, Clients: grantLists(a.Clients), Users: grantLists(a.Users)}
+		if len(a.Permissions) > 0 {
+			e.Permissions = map[string]permission{}
+			for key, p := range a.Permissions {
+				e.Permissions[key] = permission{Name: p.Name, Description: p.Description}
+			}
+		}
+		if a.MetadataDocumentClients != nil {
+			keys := append([]string{}, *a.MetadataDocumentClients...)
+			e.MetadataDocumentClients = &keys
+		}
+		entries = append(entries, oidcEntry{typ: "OIDCAPI", id: "oidc-api:" + id, fields: e})
+	}
+	return entries
+}
+
+// grantLists copies grants so a client granted no permissions shows an empty
+// list rather than null.
+func grantLists(grants map[string]config.Set) map[string][]string {
+	if len(grants) == 0 {
+		return nil
+	}
+	lists := map[string][]string{}
+	for id, keys := range grants {
+		lists[id] = append([]string{}, keys...)
+	}
+	return lists
+}
+
+func logoHash(path string, data []byte) string {
+	if path == "" {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return fmt.Sprintf("sha256:%x", sum[:8])
 }
 
 func ownership(owner, group string, mode fs.FileMode) string {
