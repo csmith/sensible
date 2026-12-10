@@ -10,7 +10,7 @@
 #
 # The containers run systemd, so they need a Docker daemon that allows
 # --privileged and doesn't set no-new-privileges. Remove them with
-# `docker rm -f deb1 arch1 ubu24 ubu26`.
+# `docker rm -fv deb1 arch1 ubu24 ubu26`.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -32,8 +32,11 @@ docker build -q -t sensible-test-ubuntu26 -f "$here/Containerfile.ubuntu" \
 rm -f "$here/rootkey.pub"
 
 start() {
-    docker rm -f "$1" >/dev/null 2>&1 || true
+    docker rm -fv "$1" >/dev/null 2>&1 || true
+    # Docker on a test host can't stack overlayfs on the container's own, so its
+    # storage goes on volumes.
     docker run -d --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock \
+        -v /var/lib/docker -v /var/lib/containerd \
         --name "$1" --hostname "$1" -p "127.0.0.1:$3:22" "$2" >/dev/null
 }
 start deb1 sensible-test-debian 2211

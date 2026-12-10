@@ -11,5 +11,8 @@ RUN systemctl mask getty.target
 # sshd is left socket-activated, as Ubuntu installs it.
 RUN mkdir -p /root/.ssh && chmod 700 /root/.ssh \
  && printf 'PermitRootLogin prohibit-password\n' > /etc/ssh/sshd_config.d/00-test.conf
+# The image's policy-rc.d stops packages starting their services, which a
+# real install would.
+RUN rm /usr/sbin/policy-rc.d
 COPY rootkey.pub /root/.ssh/authorized_keys
 CMD ["/sbin/init"]
