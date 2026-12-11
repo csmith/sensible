@@ -139,6 +139,7 @@ var resourceTypes = registry(
 	DisownedPacmanRepos{},
 	AURPackage{},
 	DisownedPackages{},
+	UnneededPackages{},
 	PackageUpdate{},
 	Service{},
 	ServiceAction{},
@@ -336,6 +337,14 @@ type AURPackage struct {
 // forgets the records of packages that have gone since, and never removes
 // the packages, but pruning does.
 type DisownedPackages struct{}
+
+// UnneededPackages warns about the packages that were installed as
+// dependencies and that no installed package depends on, or optionally
+// wants, any more, leaving out those a Package or AURPackage earlier in the
+// same run declares and those sensible recorded. Applying never removes them,
+// but pruning one removes it along with the packages installed as
+// dependencies that only it, or they, needed.
+type UnneededPackages struct{}
 
 // PackageUpdate brings every installed package up to date: pacman -Syu on
 // Arch, which doesn't rebuild AUR packages, and apt-get full-upgrade on
@@ -638,6 +647,8 @@ func (r DisownedPacmanRepos) ID() string { return "disowned-pacman-repos" }
 func (r AURPackage) ID() string { return "aur:" + r.Name }
 
 func (r DisownedPackages) ID() string { return "disowned-packages" }
+
+func (r UnneededPackages) ID() string { return "unneeded-packages" }
 
 func (r PackageUpdate) ID() string { return "package-update" }
 

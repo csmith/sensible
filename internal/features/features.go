@@ -501,6 +501,7 @@ func disowned(h Host) ([]host.Resource, error) {
 			Dirs:    true,
 		},
 		host.DisownedPackages{},
+		host.UnneededPackages{},
 	}
 	switch h.Facts.OSFamily {
 	case debian:

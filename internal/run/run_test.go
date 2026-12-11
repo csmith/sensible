@@ -52,6 +52,10 @@ type fakeAgent struct {
 	leftovers map[string][]string
 	// forgettable are the leftovers reported as forgettable, by resource ID.
 	forgettable map[string][]string
+	// groups are the Group of the leftovers, and with what removing each
+	// removes along with it, by resource ID.
+	groups map[string]string
+	with   map[string]map[string][]string
 	// removeFailure, if set, fails removing this item.
 	removeFailure string
 	// listFailure, if set, fails listing the leftovers of the resource with
@@ -149,7 +153,15 @@ func (f *fakeAgent) prune(conn *host.Conn, resources host.ResourceList) {
 		if res.ID() == f.listFailure {
 			_ = conn.Send(host.Leftovers{ID: res.ID(), Error: "denied"})
 		} else if items := f.leftovers[res.ID()]; len(items) > 0 {
-			_ = conn.Send(host.Leftovers{ID: res.ID(), Items: items, Forgettable: f.forgettable[res.ID()]})
+			_ = conn.Send(
+				host.Leftovers{
+					ID:          res.ID(),
+					Items:       items,
+					Forgettable: f.forgettable[res.ID()],
+					Group:       f.groups[res.ID()],
+					With:        f.with[res.ID()],
+				},
+			)
 		}
 	}
 	_ = conn.Send(host.Done{})

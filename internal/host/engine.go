@@ -269,6 +269,10 @@ func (e *engine) leftovers(ctx context.Context, list ResourceList, send func(Lef
 		if err == nil {
 			res.Forgettable, err = forgettable(ctx, e.sys, p, res.Items)
 		}
+		if g, ok := p.(groupedPruner); ok && err == nil && len(res.Items) > 0 {
+			res.Group = g.group()
+			res.With, err = g.removedWith(ctx, e.sys, res.Items)
+		}
 		if err != nil {
 			res.Error, failed = err.Error(), true
 		}
@@ -280,6 +284,13 @@ func (e *engine) leftovers(ctx context.Context, list ResourceList, send func(Lef
 		}
 	}
 	return failed, nil
+}
+
+// groupedPruner is implemented by Pruners whose leftovers can be many of a
+// kind, each removing others along with it.
+type groupedPruner interface {
+	group() string
+	removedWith(ctx context.Context, sys Sys, items []string) (map[string][]string, error)
 }
 
 func forgettable(ctx context.Context, sys Sys, p Pruner, items []string) ([]string, error) {

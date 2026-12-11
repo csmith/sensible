@@ -195,8 +195,15 @@ Prune lists those leftovers and asks about each:
 Remove /srv/volumes/old-stack from web1? [y/N/i/p]
 ```
 
-Answering `p` shows what's at a path before asking again. To keep a
-leftover, and stop apply and prune mentioning it again:
+Answering `p` shows what's at a path, or what else removing a package removes,
+before asking again. Packages nothing needs any more can be many at once, so
+they're offered together, and answering `e` asks about each instead:
+
+```text
+Remove 92 packages installed as dependencies that nothing needs from desktop? [y/N/e/p]
+```
+
+To keep a leftover, and stop apply and prune mentioning it again:
 
 - For something sensible only knows it put there by its own record, such as
   a file it wrote, an account it created or an OIDC client, prune offers `f`

@@ -18,6 +18,13 @@ one, apply warns about it and prune offers to remove it. A few that modules
 need for themselves, such as `sudo`, aren't recorded, so they're never
 offered.
 
+Packages that were installed as dependencies and that nothing installed
+depends on, recommends or optionally wants any more are warned about too, and
+prune offers to remove them along with the dependencies only they needed. On
+Arch, that catches packages a repository has dropped, which would otherwise
+be rebuilt from the AUR on every update. Those that are declared aren't
+offered.
+
 If another package manager is running, such as unattended-upgrades on a
 freshly booted host, sensible waits up to five minutes for it to finish.
 

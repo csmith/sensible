@@ -2230,7 +2230,7 @@ func TestResources_recordsOnlyPackagesSafeToPrune(t *testing.T) {
 }
 
 // trailingDisowned returns the Disowned resources, requiring them,
-// DisownedPackages, DisownedAptSources, DisownedPacmanRepos,
+// DisownedPackages, UnneededPackages, DisownedAptSources, DisownedPacmanRepos,
 // DisownedTailscale, DisownedXfconf and DisownedDconf to come after every
 // other resource.
 func trailingDisowned(t *testing.T, rs host.ResourceList) []host.Disowned {
@@ -2242,8 +2242,8 @@ func trailingDisowned(t *testing.T, rs host.ResourceList) []host.Disowned {
 		case host.Disowned:
 			disowned = append(disowned, d)
 			trailing = true
-		case host.DisownedPackages, host.DisownedAptSources, host.DisownedPacmanRepos, host.DisownedTailscale,
-			host.DisownedXfconf, host.DisownedDconf:
+		case host.DisownedPackages, host.UnneededPackages, host.DisownedAptSources, host.DisownedPacmanRepos,
+			host.DisownedTailscale, host.DisownedXfconf, host.DisownedDconf:
 			trailing = true
 		default:
 			require.False(t, trailing, "%s comes after a disowned resource", r.ID())

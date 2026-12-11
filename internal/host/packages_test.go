@@ -1217,3 +1217,167 @@ func TestDisownedPacmanRepos(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, leftovers)
 }
+
+func TestUnneededPackages_Pacman(t *testing.T) {
+	sys := newArchSys(t)
+	pkg := func(name, rest string) {
+		sys.write("/var/lib/pacman/local/"+name+"-1-1/desc", "%NAME%\n"+name+"\n\n"+rest)
+	}
+	dep := "%REASON%\n1\n\n"
+	// Dropped from a repo, so nothing needs them, and with what only they need.
+	pkg("lib32-a", dep+"%DEPENDS%\nlib32-shared\nlib32-only-a>=2\nvim\n\n")
+	pkg("lib32-b", dep+"%DEPENDS%\nlib32-shared\nlib32-gl\n\n")
+	pkg("lib32-shared", dep)
+	pkg("lib32-only-a", dep+"%DEPENDS%\nlib32-deeper\n\n")
+	pkg("lib32-deeper", dep)
+	pkg("lib32-mesa", dep+"%PROVIDES%\nlib32-gl\n\n")
+	// Still needed, by something installed explicitly or optionally.
+	pkg("htop", "%DEPENDS%\nncurses\n\n")
+	pkg("ncurses", dep)
+	pkg("lsof", "%OPTDEPENDS%\nperl: for sample scripts\n\n")
+	pkg("perl", dep)
+	// Installed as dependencies, but declared, recorded, kept or ignored.
+	pkg("declared", dep)
+	pkg("provider", dep+"%PROVIDES%\ndeclared-name\n\n")
+	pkg("recorded", dep)
+	sys.write(packageRecordPath("recorded"), "")
+	pkg("kept", dep)
+	pkg("ignored", dep)
+	var removed [][]string
+	sys.commands["pacman -R *"] = func(cmd Cmd) Result {
+		removed = append(removed, cmd.Argv[3:])
+		return Result{}
+	}
+	st := newRunState()
+	st.declare(Package{Name: "declared"})
+	st.declare(Package{Name: "declared-name"})
+	st.declare(KeptLeftovers{
+		Packages: []string{"ke*"},
+	})
+	st.ignored = map[string][]string{
+		"unneeded-packages": {"package ignored"},
+	}
+	ctx := withRunState(context.Background(), st)
+	r := UnneededPackages{}
+
+	got, err := r.Leftovers(ctx, sys)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"package lib32-a", "package lib32-b"}, got)
+
+	change, err := r.Check(ctx, sys)
+	require.NoError(t, err)
+	assert.True(t, change.InSync)
+	assert.Equal(
+		t,
+		"lib32-a, lib32-b\ninstalled as dependencies, nothing needs these; run `sensible prune` to remove them\n",
+		change.Warning,
+	)
+
+	with, err := r.removedWith(ctx, sys, []string{"package lib32-a", "package lib32-b"})
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		map[string][]string{
+			"package lib32-a": {"lib32-deeper", "lib32-only-a"},
+			"package lib32-b": {"lib32-mesa"},
+		},
+		with,
+	)
+
+	require.NoError(t, r.Prune(ctx, sys, "package lib32-a"))
+	assert.Equal(
+		t,
+		[][]string{
+			{"lib32-a", "lib32-deeper", "lib32-only-a"},
+		},
+		removed,
+	)
+}
+
+func TestUnneededPackages_RemovesWhatTheyAllNeedOnceTheyreGone(t *testing.T) {
+	g := &packageGraph{
+		removable: map[string]bool{"a": true, "b": true, "shared": true},
+		protected: map[string]bool{},
+		satisfies: map[string][]string{
+			"a":      {"a"},
+			"b":      {"b"},
+			"shared": {"shared"},
+		},
+		neededBy: map[string][]string{
+			"shared": {"a", "b"},
+		},
+	}
+	assert.Empty(t, g.removedWith("a"))
+
+	delete(g.removable, "b")
+	g.neededBy["shared"] = []string{"a"}
+	assert.Equal(t, []string{"shared"}, g.removedWith("a"))
+}
+
+func TestUnneededPackages_Apt(t *testing.T) {
+	sys := newDebianSys(t)
+	sys.write(
+		"/var/lib/dpkg/status",
+		"Package: htop\nStatus: install ok installed\nVersion: 3.4\nDepends: libncursesw6 (>= 6)\n"+
+			"Recommends: lsof\nSuggests: strace\n\n"+
+			"Package: libncursesw6\nStatus: install ok installed\nVersion: 6.5\n\n"+
+			"Package: lsof\nStatus: install ok installed\nVersion: 4.99\n\n"+
+			"Package: strace\nStatus: install ok installed\nVersion: 6.1\n\n"+
+			"Package: oldtool\nStatus: install ok installed\nVersion: 1\nDepends: liboldtool1:any | libother\n\n"+
+			"Package: liboldtool1\nStatus: install ok installed\nVersion: 1\n\n"+
+			"Package: libbase\nStatus: install ok installed\nPriority: required\nVersion: 1\n\n"+
+			"Package: manual\nStatus: install ok installed\nVersion: 1\n\n"+
+			"Package: gone\nStatus: deinstall ok config-files\nVersion: 1\n",
+	)
+	sys.write(
+		"/var/lib/apt/extended_states",
+		"Package: libncursesw6\nAuto-Installed: 1\n\n"+
+			"Package: lsof\nAuto-Installed: 1\n\n"+
+			"Package: strace\nAuto-Installed: 1\n\n"+
+			"Package: oldtool\nAuto-Installed: 1\n\n"+
+			"Package: liboldtool1\nAuto-Installed: 1\n\n"+
+			"Package: libbase\nAuto-Installed: 1\n\n"+
+			"Package: gone\nAuto-Installed: 1\n",
+	)
+	sys.on("apt-get -y -q -o DPkg::Lock::Timeout=300 remove oldtool liboldtool1", "", 0)
+	ctx := withRunState(context.Background(), newRunState())
+	r := UnneededPackages{}
+
+	got, err := r.Leftovers(ctx, sys)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"package oldtool"}, got)
+
+	require.NoError(t, r.Prune(ctx, sys, "package oldtool"))
+}
+
+func TestEngine_LeftoversGroupsUnneededPackages(t *testing.T) {
+	sys := newArchSys(t)
+	sys.write("/var/lib/pacman/local/a-1-1/desc", "%NAME%\na\n\n%REASON%\n1\n\n%DEPENDS%\nb\n\n")
+	sys.write("/var/lib/pacman/local/b-1-1/desc", "%NAME%\nb\n\n%REASON%\n1\n\n")
+	e := newTestEngine(t)
+	e.sys = sys
+	var found []Leftovers
+	_, err := e.leftovers(
+		context.Background(),
+		ResourceList{
+			Package{Name: "vim"},
+			Package{Name: "zsh"},
+			UnneededPackages{},
+		},
+		func(l Leftovers) error {
+			found = append(found, l)
+			return nil
+		},
+	)
+	require.NoError(t, err)
+	require.Len(t, found, 1)
+	assert.Equal(t, []string{"package a"}, found[0].Items)
+	assert.NotEmpty(t, found[0].Group)
+	assert.Equal(
+		t,
+		map[string][]string{
+			"package a": {"b"},
+		},
+		found[0].With,
+	)
+}

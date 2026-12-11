@@ -395,3 +395,94 @@ func TestPrune_offersSecretsOfStacksStillThere(t *testing.T) {
 	assert.True(t, dropped)
 	assert.Contains(t, f.out.String(), "- unused secret app.old\n")
 }
+
+var unneededResources = host.ResourceList{
+	host.UnneededPackages{},
+}
+
+func unneededAgent() *fakeAgent {
+	return &fakeAgent{
+		leftovers: map[string][]string{
+			"unneeded-packages": {"package lib32-a", "package lib32-b", "package lib32-c"},
+		},
+		groups: map[string]string{"unneeded-packages": "unneeded things"},
+		with: map[string]map[string][]string{
+			"unneeded-packages": {
+				"package lib32-a": {"lib32-x", "lib32-y"},
+			},
+		},
+	}
+}
+
+func TestPrune_offersAGroupOfLeftoversTogether(t *testing.T) {
+	f := newRunnerFixture(t, unneededResources)
+	answers := []string{"p", "y"}
+	f.runner.Ask = func(prompt string) (string, error) {
+		f.confirmed = append(f.confirmed, prompt)
+		answer := answers[0]
+		answers = answers[1:]
+		return answer, nil
+	}
+	agent := unneededAgent()
+
+	err := f.runner.Prune(t.Context(), []target{f.target("acidburn", agent)})
+
+	require.NoError(t, err)
+	assert.Equal(t, slices.Repeat([]string{"Remove 3 unneeded things from acidburn? [y/N/e/p] "}, 2), f.confirmed)
+	assert.Equal(t, []string{"package lib32-a", "package lib32-b", "package lib32-c"}, agent.removed)
+	assert.Contains(t, f.out.String(), "- 3 unneeded things\n")
+	assert.Contains(t, f.out.String(), "    package lib32-a\n      with lib32-x, lib32-y\n    package lib32-b\n")
+	assert.Contains(t, f.out.String(), "  ✓ acidburn: package lib32-c\n")
+}
+
+func TestPrune_asksAboutEachOfAGroupOnRequest(t *testing.T) {
+	f := newRunnerFixture(t, nil)
+	var ignored []string
+	f.runner.Compile = func(target, host.Facts) (compiled, error) {
+		return compiled{
+			resources: unneededResources,
+			ignore: func(id, item string) error {
+				ignored = append(ignored, id+" "+item)
+				return nil
+			},
+		}, nil
+	}
+	answers := map[string][]string{
+		"Remove 3 unneeded things from acidburn? [y/N/e/p] ": {"e"},
+		"Remove package lib32-a from acidburn? [y/N/i/p] ":   {"p", "y"},
+		"Remove package lib32-b from acidburn? [y/N/i] ":     {"i"},
+		"Remove package lib32-c from acidburn? [y/N/i] ":     {"n"},
+	}
+	f.runner.Ask = func(prompt string) (string, error) {
+		f.confirmed = append(f.confirmed, prompt)
+		answer := answers[prompt][0]
+		answers[prompt] = answers[prompt][1:]
+		return answer, nil
+	}
+	agent := unneededAgent()
+
+	err := f.runner.Prune(t.Context(), []target{f.target("acidburn", agent)})
+
+	require.NoError(t, err)
+	assert.Len(t, f.confirmed, 5)
+	assert.Equal(t, []string{"package lib32-a"}, agent.removed)
+	assert.Equal(t, []string{"unneeded-packages package lib32-b"}, ignored)
+	assert.Contains(t, f.out.String(), "    with lib32-x, lib32-y\n")
+	assert.Contains(t, f.out.String(), "  - acidburn: package lib32-c  kept\n")
+}
+
+func TestPrune_offersALoneMemberOfAGroupOnItsOwn(t *testing.T) {
+	f := newRunnerFixture(t, unneededResources)
+	f.runner.Ask = func(prompt string) (string, error) {
+		f.confirmed = append(f.confirmed, prompt)
+		return "y", nil
+	}
+	agent := unneededAgent()
+	agent.leftovers["unneeded-packages"] = []string{"package lib32-a"}
+
+	err := f.runner.Prune(t.Context(), []target{f.target("acidburn", agent)})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Remove package lib32-a from acidburn? [y/N/p] "}, f.confirmed)
+	assert.Equal(t, []string{"package lib32-a"}, agent.removed)
+}

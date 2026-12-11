@@ -74,8 +74,13 @@ type leftover struct {
 	preview func() (host.Previewed, error)
 	// question, if set, is asked instead of "Remove <label> from <host>?".
 	question string
+	// with is what removing it removes along with it.
+	with []string
 	// after, if set, must be removed first, or this is kept.
-	after   *leftover
+	after *leftover
+	// each, if set, are the leftovers this offers together, any of which
+	// can be asked about on its own instead.
+	each    []*leftover
 	removed bool
 }
 
@@ -173,6 +178,9 @@ func (r *Runner) pruneOne(out *renderer, l *leftover) (bool, error) {
 		out.item(out.p.dim("- " + l.place() + ": " + l.label + "  kept with " + l.after.label))
 		return true, nil
 	}
+	if len(l.each) > 0 {
+		return r.pruneEach(out, l)
+	}
 	prompt := fmt.Sprintf("Remove %s from %s? ", l.label, l.place())
 	if l.question != "" {
 		prompt = l.place() + ": " + l.question + "? "
@@ -205,21 +213,72 @@ func (r *Runner) pruneOne(out *renderer, l *leftover) (bool, error) {
 		out.item(out.p.dim("- " + l.place() + ": " + l.label + "  kept"))
 		return true, nil
 	}
-	act := l.remove
 	if keeping {
-		act = keep
+		return doLeftover(out, l, keep, kept), nil
 	}
+	return doLeftover(out, l, l.remove, ""), nil
+}
+
+// pruneEach asks whether to remove all of a group of leftovers, or to ask
+// about each.
+func (r *Runner) pruneEach(out *renderer, l *leftover) (bool, error) {
+	prompt := fmt.Sprintf("Remove %s from %s? [y/N/e/p] ", l.label, l.place())
+	for {
+		answer, err := r.Ask(prompt)
+		if err != nil {
+			return false, err
+		}
+		switch answer {
+		case "p", "preview":
+			var lines []string
+			for _, m := range l.each {
+				lines = append(append(lines, "  "+m.label), withLines(m, out.p)...)
+			}
+			out.item(lines...)
+		case "e", "each":
+			ok := true
+			for _, m := range l.each {
+				mok, err := r.pruneOne(out, m)
+				if err != nil {
+					return false, err
+				}
+				ok = ok && mok
+			}
+			return ok, nil
+		case "y", "yes":
+			ok := true
+			for _, m := range l.each {
+				ok = doLeftover(out, m, m.remove, "") && ok
+			}
+			return ok, nil
+		default:
+			out.item(out.p.dim("- " + l.place() + ": " + l.label + "  kept"))
+			return true, nil
+		}
+	}
+}
+
+// doLeftover removes a leftover, or keeps it if kept says how, reporting
+// whether that succeeded.
+func doLeftover(out *renderer, l *leftover, act func() error, kept string) bool {
 	if err := act(); err != nil {
 		out.item(out.p.failure(l.place() + ": " + l.label + ": " + err.Error())...)
-		return false, nil
+		return false
 	}
-	if keeping {
+	if kept != "" {
 		out.item(out.p.dim("- " + l.place() + ": " + l.label + "  " + kept))
-		return true, nil
+		return true
 	}
 	l.removed = true
 	out.item(out.p.ok("✓") + " " + l.place() + ": " + l.label)
-	return true, nil
+	return true
+}
+
+func withLines(l *leftover, p palette) []string {
+	if len(l.with) == 0 {
+		return nil
+	}
+	return []string{p.dim("    with " + strings.Join(l.with, ", "))}
 }
 
 func previewLines(l *leftover, p palette) []string {
@@ -251,8 +310,18 @@ func (h *hostRun) findLeftovers() {
 			h.failed = true
 			h.unlisted = append(h.unlisted, f)
 		}
+		var group *leftover
+		if f.Group != "" && len(f.Items) > 1 {
+			group = &leftover{h: h, label: fmt.Sprintf("%d %s", len(f.Items), f.Group)}
+			h.leftovers = append(h.leftovers, group)
+		}
 		for _, item := range f.Items {
-			l := &leftover{h: h, label: item, remove: func() error { return h.agent.remove(f.ID, item, false) }}
+			l := &leftover{
+				h:      h,
+				label:  item,
+				with:   f.With[item],
+				remove: func() error { return h.agent.remove(f.ID, item, false) },
+			}
 			if slices.Contains(f.Forgettable, item) {
 				l.forget = func() error { return h.agent.remove(f.ID, item, true) }
 			} else if h.ignore != nil {
@@ -260,8 +329,18 @@ func (h *hostRun) findLeftovers() {
 			}
 			if filepath.IsAbs(item) {
 				l.preview = func() (host.Previewed, error) { return h.agent.preview(f.ID, item) }
+			} else if len(l.with) > 0 {
+				l.preview = func() (host.Previewed, error) {
+					return host.Previewed{
+						Lines: []string{"with " + strings.Join(l.with, ", ")},
+					}, nil
+				}
 			}
-			h.leftovers = append(h.leftovers, l)
+			if group != nil {
+				group.each = append(group.each, l)
+			} else {
+				h.leftovers = append(h.leftovers, l)
+			}
 		}
 	}
 	h.findUnusedSecrets()

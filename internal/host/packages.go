@@ -368,7 +368,10 @@ type dpkgPackage struct {
 	base    bool
 	// depends names what the package depends or pre-depends on, including
 	// every alternative.
-	depends  []string
+	depends []string
+	// wants are the names of what it recommends or suggests, which apt
+	// keeps installed for it.
+	wants    []string
 	provides []string
 }
 
@@ -393,6 +396,7 @@ func dpkg(ctx context.Context, sys Sys) (map[string]dpkgPackage, error) {
 					fields["Priority"] == "required" ||
 					fields["Priority"] == "important",
 				depends:  dpkgRelationNames(fields["Depends"] + "," + fields["Pre-Depends"]),
+				wants:    dpkgRelationNames(fields["Recommends"] + "," + fields["Suggests"]),
 				provides: dpkgRelationNames(fields["Provides"]),
 			}
 		}
@@ -441,6 +445,14 @@ type pacmanDB struct {
 	explicit map[string][]string
 	// depended holds what installed packages depend on.
 	depended map[string]bool
+	packages map[string]pacmanPackage
+}
+
+type pacmanPackage struct {
+	dependency bool
+	provides   []string
+	// needs are the names of what it depends on or optionally depends on.
+	needs []string
 }
 
 const pacmanLocalDB = "/var/lib/pacman/local"
@@ -462,6 +474,7 @@ func pacman(ctx context.Context, sys Sys) (*pacmanDB, error) {
 		satisfied: map[string]bool{},
 		explicit:  map[string][]string{},
 		depended:  map[string]bool{},
+		packages:  map[string]pacmanPackage{},
 	}
 	for _, entry := range entries {
 		desc, err := sys.ReadFile(filepath.Join(pacmanLocalDB, entry, "desc"))
@@ -472,7 +485,7 @@ func pacman(ctx context.Context, sys Sys) (*pacmanDB, error) {
 			return nil, err
 		}
 		section, pkg, dependency := "", "", false
-		var provides []string
+		var provides, needs []string
 		scanner := bufio.NewScanner(strings.NewReader(string(desc)))
 		for scanner.Scan() {
 			line := scanner.Text()
@@ -490,20 +503,35 @@ func pacman(ctx context.Context, sys Sys) (*pacmanDB, error) {
 				db.satisfied[name] = true
 				provides = append(provides, name)
 			case section == "%DEPENDS%":
-				if i := strings.IndexAny(line, "<>="); i >= 0 {
-					line = line[:i]
-				}
-				db.depended[line] = true
+				name := pacmanDependencyName(line)
+				db.depended[name] = true
+				needs = append(needs, name)
+			case section == "%OPTDEPENDS%":
+				name, _, _ := strings.Cut(line, ":")
+				needs = append(needs, pacmanDependencyName(name))
 			case section == "%REASON%":
 				dependency = line == "1"
 			}
 		}
-		if pkg != "" && !dependency {
+		if pkg == "" {
+			continue
+		}
+		db.packages[pkg] = pacmanPackage{dependency: dependency, provides: provides, needs: needs}
+		if !dependency {
 			db.explicit[pkg] = append([]string{pkg}, provides...)
 		}
 	}
 	st.pacman = db
 	return db, nil
+}
+
+// pacmanDependencyName drops the version from a dependency such as
+// "ncurses>=6".
+func pacmanDependencyName(dep string) string {
+	if i := strings.IndexAny(dep, "<>="); i >= 0 {
+		return dep[:i]
+	}
+	return dep
 }
 
 const (
@@ -1421,6 +1449,188 @@ func eachRecorded(ctx context.Context, sys Sys, fn func(name string, installed b
 	return nil
 }
 
+func (r UnneededPackages) Check(ctx context.Context, sys Sys) (Change, error) {
+	unneeded, err := r.Leftovers(ctx, sys)
+	if err != nil {
+		return Change{}, err
+	}
+	unneeded = state(ctx).unignored(r.ID(), unneeded)
+	if len(unneeded) == 0 {
+		return Change{InSync: true}, nil
+	}
+	names := make([]string, len(unneeded))
+	for i, item := range unneeded {
+		names[i] = strings.TrimPrefix(item, "package ")
+	}
+	return Change{
+		InSync: true,
+		Warning: strings.Join(names, ", ") + "\ninstalled as dependencies, nothing needs these; " +
+			"run `sensible prune` to remove them\n",
+	}, nil
+}
+
+func (r UnneededPackages) Apply(context.Context, Sys) error { return nil }
+
+// Leftovers lists the unneeded packages as "package <name>".
+func (r UnneededPackages) Leftovers(ctx context.Context, sys Sys) ([]string, error) {
+	g, err := r.graph(ctx, sys)
+	if err != nil {
+		return nil, err
+	}
+	var unneeded []string
+	for name, removable := range g.removable {
+		if removable && !g.protected[name] && !g.needed(name) {
+			unneeded = append(unneeded, "package "+name)
+		}
+	}
+	slices.Sort(unneeded)
+	return unneeded, nil
+}
+
+func (r UnneededPackages) Prune(ctx context.Context, sys Sys, item string) error {
+	name, ok := strings.CutPrefix(item, "package ")
+	if !ok || name == "" {
+		return fmt.Errorf("%q isn't a package", item)
+	}
+	g, err := r.graph(ctx, sys)
+	if err != nil {
+		return err
+	}
+	return removePackage(ctx, sys, g.family, append([]string{name}, g.removedWith(name)...)...)
+}
+
+func (r UnneededPackages) group() string {
+	return "packages installed as dependencies that nothing needs"
+}
+
+func (r UnneededPackages) removedWith(ctx context.Context, sys Sys, items []string) (map[string][]string, error) {
+	g, err := r.graph(ctx, sys)
+	if err != nil {
+		return nil, err
+	}
+	with := map[string][]string{}
+	for _, item := range items {
+		if names := g.removedWith(strings.TrimPrefix(item, "package ")); len(names) > 0 {
+			with[item] = names
+		}
+	}
+	return with, nil
+}
+
+// packageGraph is what the installed packages need of each other.
+type packageGraph struct {
+	family string
+	// removable are the packages installed as dependencies, other than
+	// Debian's base system.
+	removable map[string]bool
+	// protected are the removable packages that are declared, recorded,
+	// ignored or kept, which are never removed.
+	protected map[string]bool
+	// satisfies holds the names each package satisfies: its own and what it
+	// provides.
+	satisfies map[string][]string
+	// neededBy holds the packages that depend on, or optionally want, each
+	// name.
+	neededBy map[string][]string
+}
+
+func (r UnneededPackages) graph(ctx context.Context, sys Sys) (*packageGraph, error) {
+	family, err := osFamily(ctx, sys)
+	if err != nil {
+		return nil, err
+	}
+	g := &packageGraph{
+		family:    family,
+		removable: map[string]bool{},
+		protected: map[string]bool{},
+		satisfies: map[string][]string{},
+		neededBy:  map[string][]string{},
+	}
+	add := func(name string, removable bool, provides, needs []string) {
+		g.removable[name] = removable
+		g.satisfies[name] = append([]string{name}, provides...)
+		for _, n := range needs {
+			g.neededBy[n] = append(g.neededBy[n], name)
+		}
+	}
+	if family == familyArch {
+		db, err := pacman(ctx, sys)
+		if err != nil {
+			return nil, err
+		}
+		for name, pkg := range db.packages {
+			add(name, pkg.dependency, pkg.provides, pkg.needs)
+		}
+	} else {
+		installed, err := dpkg(ctx, sys)
+		if err != nil {
+			return nil, err
+		}
+		auto, err := aptAutoInstalled(sys)
+		if err != nil {
+			return nil, err
+		}
+		for name, pkg := range installed {
+			add(name, auto[name] && !pkg.base, pkg.provides, append(slices.Clone(pkg.depends), pkg.wants...))
+		}
+	}
+
+	recorded, err := sys.ReadDir(InstalledDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	st := state(ctx)
+	for name, removable := range g.removable {
+		item := "package " + name
+		g.protected[name] = removable &&
+			(slices.ContainsFunc(g.satisfies[name], func(n string) bool { return st.packages[n] }) ||
+				slices.Contains(recorded, name) ||
+				slices.Contains(st.ignored[r.ID()], item) ||
+				st.kept(item))
+	}
+	return g, nil
+}
+
+// dependents lists the other installed packages that need what the package
+// satisfies.
+func (g *packageGraph) dependents(name string) []string {
+	var deps []string
+	for _, s := range g.satisfies[name] {
+		for _, d := range g.neededBy[s] {
+			if d != name && !slices.Contains(deps, d) {
+				deps = append(deps, d)
+			}
+		}
+	}
+	return deps
+}
+
+func (g *packageGraph) needed(name string) bool {
+	return len(g.dependents(name)) > 0
+}
+
+// removedWith lists the removable packages that are needed only by the
+// package, or by others in the list.
+func (g *packageGraph) removedWith(name string) []string {
+	gone := map[string]bool{name: true}
+	var with []string
+	for changed := true; changed; {
+		changed = false
+		for p, removable := range g.removable {
+			if gone[p] || !removable || g.protected[p] {
+				continue
+			}
+			deps := g.dependents(p)
+			if len(deps) > 0 && !slices.ContainsFunc(deps, func(d string) bool { return !gone[d] }) {
+				gone[p], changed = true, true
+				with = append(with, p)
+			}
+		}
+	}
+	slices.Sort(with)
+	return with
+}
+
 // InstalledDir holds a record of each package a Package or AURPackage with
 // Record installed.
 const InstalledDir = "/var/lib/sensible/packages"
@@ -1478,12 +1688,12 @@ func installedPackages(ctx context.Context, sys Sys) ([]string, error) {
 	return slices.Collect(maps.Keys(installed)), nil
 }
 
-func removePackage(ctx context.Context, sys Sys, family, name string) error {
+func removePackage(ctx context.Context, sys Sys, family string, names ...string) error {
 	if family == familyArch {
-		_, err := runPacman(ctx, sys, argv("pacman", "-R", "--noconfirm", name))
+		_, err := runPacman(ctx, sys, argv(append([]string{"pacman", "-R", "--noconfirm"}, names...)...))
 		return err
 	}
-	_, err := runOK(ctx, sys, aptGet("remove", name))
+	_, err := runOK(ctx, sys, aptGet(append([]string{"remove"}, names...)...))
 	return err
 }
 

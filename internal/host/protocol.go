@@ -11,7 +11,7 @@ import (
 // ProtocolVersion is bumped whenever a message or resource changes, so a
 // controller can refuse an agent built from older code. Hello and Upgrade
 // must never change shape, so any controller can upgrade any agent.
-const ProtocolVersion = 47
+const ProtocolVersion = 48
 
 // Hello is the first message an agent sends, and the first after it re-execs
 // following an Upgrade.
@@ -89,7 +89,12 @@ type Leftovers struct {
 	// Forgettable are the Items that sensible knows of only by its own
 	// record of having put them there, which Remove can forget.
 	Forgettable []string `json:"forgettable,omitempty"`
-	Error       string   `json:"error,omitempty"`
+	// Group, if set, says what the Items are as a kind, e.g. "packages
+	// nothing needs", so that many can be offered together.
+	Group string `json:"group,omitempty"`
+	// With lists, by item, what removing it removes along with it.
+	With  map[string][]string `json:"with,omitempty"`
+	Error string              `json:"error,omitempty"`
 }
 
 // Remove prunes one item that Leftovers listed, replying with Removed. The
