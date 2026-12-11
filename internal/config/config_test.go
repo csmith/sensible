@@ -2348,3 +2348,172 @@ func TestHostConfig_dconfConcatenatesAcrossRoles(t *testing.T) {
 		c.Dconf,
 	)
 }
+
+func TestTailnetDeclared_gathersEveryHostsRoles(t *testing.T) {
+	tr := newTestRepo(t, readTestTree(t, "tailnet"))
+	settings, err := os.ReadFile(filepath.Join(tr.dir, "sensible.yml"))
+	require.NoError(t, err)
+	secret, err := tr.open(t).Encrypt("secret")
+	require.NoError(t, err)
+	writeFile(
+		t,
+		tr.dir,
+		"sensible.yml",
+		string(settings)+"tailnet:\n  provider: tailscale\n  tailscale:\n    oauth_client_id: k\n"+
+			"    oauth_client_secret: "+indent(secret, "    ")+"\n"+
+			"  grants:\n    \"*\":\n      - ip: [\"*\"]\n        from: [ipset:personal]\n"+
+			"  ipsets:\n    personal: [phone]\n    services: [192.0.2.0/24]\n",
+	)
+
+	declared, err := tr.open(t).TailnetDeclared()
+
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		map[string][]string{
+			"app-alpha": {"services"},
+			"app-beta":  {"services"},
+			"db":        nil,
+		},
+		declared.Nodes,
+	)
+	assert.Equal(
+		t,
+		map[string][]string{
+			"personal": {"phone"},
+			"services": {"192.0.2.0/24", "app-alpha", "app-beta"},
+		},
+		declared.IPSets,
+	)
+	grants := make([]string, 0, len(declared.Grants))
+	for _, g := range declared.Grants {
+		grants = append(grants, g.Source+": "+strings.Join(g.From, ",")+" → "+g.Target+" "+strings.Join(g.IP, ","))
+	}
+	assert.Equal(
+		t,
+		[]string{
+			"sensible.yml: ipset:personal → * *",
+			"alpha: role app: ipset:personal → app-alpha tcp:443",
+			"alpha: role app: app-alpha → db tcp:5432",
+			"beta: role app: ipset:personal → app-beta tcp:8443",
+			"beta: role app: app-beta → db tcp:5432",
+		},
+		grants,
+	)
+}
+
+func TestTailnetDeclared_errors(t *testing.T) {
+	tests := map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"OS variant": {
+			files: map[string]string{
+				"roles/app/role.yml":      "vim:\n",
+				"roles/app/role.arch.yml": "tailnet_nodes:\n  app:\n",
+			},
+			want: "tailnet_nodes can't go in an OS variant",
+		},
+		"node name": {
+			files: map[string]string{"roles/app/role.yml": "tailnet_nodes:\n  app.example.com:\n"},
+			want:  `alpha: role app: tailnet_nodes: "app.example.com" isn't a machine name`,
+		},
+		"grant without sources": {
+			files: map[string]string{"roles/app/role.yml": "tailnet_grants:\n  db:\n    - ip: [\"*\"]\n"},
+			want:  "alpha: role app: tailnet_grants.db[0]: needs from",
+		},
+		"grant without ports": {
+			files: map[string]string{"roles/app/role.yml": "tailnet_grants:\n  db:\n    - from: [app]\n"},
+			want:  "tailnet_grants.db[0]: needs ip, app or both",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			tt.files["hosts.d/hosts.yml"] = "alpha:\n  roles:\n    app:\n"
+			repo, err := newTestRepo(t, tt.files).tryOpen()
+			if err == nil {
+				_, err = repo.TailnetDeclared()
+			}
+			assert.ErrorContains(t, err, tt.want)
+		})
+	}
+}
+
+func TestTailnetSettings_check(t *testing.T) {
+	secret := Secret{armored: "secret"}
+	tests := map[string]struct {
+		settings TailnetSettings
+		want     string
+	}{
+		"none": {
+			TailnetSettings{},
+			"",
+		},
+		"no provider": {
+			TailnetSettings{
+				IPSets: map[string]Set{
+					"a": {"b"},
+				},
+			},
+			"tailnet.provider isn't set",
+		},
+		"unknown": {
+			TailnetSettings{Provider: "headscale"},
+			`unknown provider "headscale"`,
+		},
+		"no client": {
+			TailnetSettings{Provider: "tailscale"},
+			"tailnet.tailscale: needs an oauth_client_id and oauth_client_secret",
+		},
+		"bad ipset": {
+			TailnetSettings{
+				Provider:  "tailscale",
+				Tailscale: TailscaleSettings{OAuthClientID: "k", OAuthClientSecret: secret},
+				IPSets: map[string]Set{
+					"ipset:a": {"b"},
+				},
+			},
+			`tailnet.ipsets: "ipset:a" isn't a valid name`,
+		},
+		"bad grant": {
+			TailnetSettings{
+				Provider:  "tailscale",
+				Tailscale: TailscaleSettings{OAuthClientID: "k", OAuthClientSecret: secret},
+				Grants: map[string][]TailnetGrantConfig{
+					"*": {
+						{
+							IP: Set{"*"},
+						},
+					},
+				},
+			},
+			"tailnet.grants.*[0]: needs from",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := tt.settings.check()
+			if tt.want == "" {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestSaveTailnetState_isReadBackAndRemovedWhenEmpty(t *testing.T) {
+	tr := newTestRepo(t, map[string]string{})
+	state := TailnetState{
+		Nodes:   []string{"app", "db"},
+		Ignored: []string{"phone"},
+	}
+
+	require.NoError(t, tr.open(t).SaveTailnetState(state))
+	repo := tr.open(t)
+	assert.Equal(t, state, repo.TailnetState())
+
+	require.NoError(t, repo.SaveTailnetState(TailnetState{}))
+	assert.NoFileExists(t, filepath.Join(tr.dir, tailnetStateFile))
+	assert.Empty(t, tr.open(t).TailnetState())
+}

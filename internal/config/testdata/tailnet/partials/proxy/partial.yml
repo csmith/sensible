@@ -1,0 +1,5 @@
+params:
+  name: proxy
+tailnet_nodes:
+  "{name}":
+    ipset: services

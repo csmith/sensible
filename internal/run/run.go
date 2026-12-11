@@ -80,6 +80,12 @@ func Run(ctx context.Context, opts Options) error {
 		OIDCAPIOwners:  oidcAPIOwners(repo.Inventory()),
 		SaveOIDCClient: repo.SaveOIDCClient,
 
+		Tailnet:          newTailnetProvider,
+		TailnetSettings:  repo.Tailnet(),
+		TailnetDeclared:  repo.TailnetDeclared,
+		TailnetState:     repo.TailnetState(),
+		SaveTailnetState: repo.SaveTailnetState,
+
 		KnownHosts: func(skip []string) []string { return knownHosts(repo.Inventory(), skip) },
 
 		UpdatePackages: opts.UpdatePackages,
@@ -455,9 +461,17 @@ type Runner struct {
 	// for, with what's recorded for each, and OIDCAPIOwners each API to its
 	// host, for all hosts. SaveOIDCClient records a client for a host
 	// outside the run.
-	OIDCOwners     map[string]map[string]config.SavedOIDCClient
-	OIDCAPIOwners  map[string]string
-	SaveOIDCClient func(host, id string, saved config.SavedOIDCClient) error
+	OIDCOwners      map[string]map[string]config.SavedOIDCClient
+	OIDCAPIOwners   map[string]string
+	SaveOIDCClient  func(host, id string, saved config.SavedOIDCClient) error
+	Tailnet         func(settings config.TailnetSettings) (tailnetProvider, error)
+	TailnetSettings config.TailnetSettings
+	// TailnetDeclared gathers what every host's roles declare for the
+	// tailnet. TailnetState is what's recorded about it, which
+	// SaveTailnetState replaces; with no SaveTailnetState, it isn't saved.
+	TailnetDeclared  func() (config.TailnetDeclared, error)
+	TailnetState     config.TailnetState
+	SaveTailnetState func(config.TailnetState) error
 	// KnownHosts are the lines ssh_known_hosts writes, from the pins as they
 	// stand, leaving out the hosts in skip.
 	KnownHosts func(skip []string) []string
@@ -546,10 +560,17 @@ func (r *Runner) Execute(ctx context.Context, targets []target, yes bool) error 
 		out.finish(t, out.crossHostLines(oidc.lines(), nil, oidc.errs, oidc.unchanged)...)
 	}
 
-	failed := len(dns.errs) > 0 || len(oidc.errs) > 0 || anyFailed(runs)
+	var tailnet tailnetPlan
+	if r.TailnetSettings.Provider != "" {
+		t := out.beginSection("Resolving tailnet changes")
+		tailnet = r.planTailnet(ctx)
+		out.finish(t, out.tailnetLines(tailnet)...)
+	}
+
+	failed := len(dns.errs) > 0 || len(oidc.errs) > 0 || len(tailnet.errs) > 0 || anyFailed(runs)
 	steps := slices.DeleteFunc(
-		[]crossHostStep{r.dnsStep(dns, afterMove), oidc.step()},
-		func(s crossHostStep) bool { return s.changes == 0 },
+		[]crossHostStep{r.dnsStep(dns, afterMove), oidc.step(), tailnet.step()},
+		func(s crossHostStep) bool { return s.changes == 0 && s.deferred == 0 },
 	)
 	s := summarise(runs, steps)
 	if s.empty() {
@@ -704,6 +725,9 @@ type crossHostStep struct {
 	// name is plural, e.g. "DNS changes".
 	name    string
 	changes int
+	// deferred are changes worked out again during apply, such as for nodes
+	// waiting to join the tailnet.
+	deferred int
 	// apply reports whether every change succeeded.
 	apply func(ctx context.Context, out *renderer) bool
 }
@@ -1023,6 +1047,7 @@ func summarise(runs []*hostRun, steps []crossHostStep) summary {
 	for _, st := range steps {
 		s.targets++
 		s.changes += st.changes
+		s.deferred += st.deferred
 	}
 	return s
 }

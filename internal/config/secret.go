@@ -714,8 +714,9 @@ func (r *Repo) readSettings() error {
 			// IdentityCommand prints the age identity, e.g. [op, read, op://...].
 			IdentityCommand []string `yaml:"identity_command"`
 		} `yaml:"secrets"`
-		DNS  DNSSettings  `yaml:"dns"`
-		OIDC OIDCSettings `yaml:"oidc"`
+		DNS     DNSSettings     `yaml:"dns"`
+		OIDC    OIDCSettings    `yaml:"oidc"`
+		Tailnet TailnetSettings `yaml:"tailnet"`
 		// CAs are the certificate authorities that certs may name.
 		CAs []string `yaml:"cas"`
 	}
@@ -748,6 +749,10 @@ func (r *Repo) readSettings() error {
 	}
 	s.OIDC.PocketID.URL = strings.TrimSuffix(s.OIDC.PocketID.URL, "/")
 	r.oidc = s.OIDC
+	if err := s.Tailnet.check(); err != nil {
+		return fmt.Errorf("%s: %w", file, err)
+	}
+	r.tailnet = s.Tailnet
 	for _, id := range s.CAs {
 		if !generatedName.MatchString(id) {
 			return fmt.Errorf("%s: cas: %q must be letters, digits, \"-\" and \"_\"", file, id)

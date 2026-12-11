@@ -1,0 +1,31 @@
+// The tailnet's policy.
+{
+	// Who can reach what.
+	"acls": [
+		{"action": "accept", "src": ["*"], "dst": ["*:*"]}, // for now
+	],
+
+	"grants": [
+		{
+			"src": [
+				"100.64.0.2", // app
+				"fd7a:115c:a1e0::2", // app
+				"tag:ci",
+			],
+			"dst": [
+				"100.64.0.1", // db
+				"fd7a:115c:a1e0::1", // db
+			],
+			"ip": ["tcp:5432"],
+		},
+	],
+
+	"tagOwners": {"tag:ci": ["autogroup:admin"]},
+	"ipsets": {
+		"ipset:trusted": [
+			"100.64.0.1", // db
+			"fd7a:115c:a1e0::1", // db
+			"192.0.2.0/24",
+		],
+	},
+}

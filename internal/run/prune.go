@@ -46,6 +46,12 @@ func Prune(ctx context.Context, opts PruneOptions) error {
 		OIDC:         newOIDCProvider,
 		OIDCSettings: repo.OIDC(),
 		OIDCOwners:   oidcOwners(repo.Inventory()),
+
+		Tailnet:          newTailnetProvider,
+		TailnetSettings:  repo.Tailnet(),
+		TailnetDeclared:  repo.TailnetDeclared,
+		TailnetState:     repo.TailnetState(),
+		SaveTailnetState: repo.SaveTailnetState,
 	}
 	return r.Prune(ctx, targets)
 }
@@ -53,6 +59,9 @@ func Prune(ctx context.Context, opts PruneOptions) error {
 // leftover is one item that prune offers to remove.
 type leftover struct {
 	h *hostRun
+	// where names what it's left on when it isn't on a host, e.g. "the
+	// tailnet".
+	where string
 	// label says what's removed, e.g. a path.
 	label  string
 	remove func() error
@@ -68,6 +77,13 @@ type leftover struct {
 	// after, if set, must be removed first, or this is kept.
 	after   *leftover
 	removed bool
+}
+
+func (l *leftover) place() string {
+	if l.h != nil {
+		return l.h.name
+	}
+	return l.where
 }
 
 // Prune checks the targets and offers to remove each of their leftovers.
@@ -112,6 +128,23 @@ func (r *Runner) Prune(ctx context.Context, targets []target) error {
 	for _, h := range runs {
 		items = append(items, h.leftovers...)
 	}
+	if r.TailnetSettings.Provider != "" {
+		t := out.beginSection("Finding leftovers on the tailnet")
+		found, err := r.findTailnetLeftovers(ctx)
+		var lines []string
+		switch {
+		case err != nil:
+			failed = true
+			lines = out.p.failure(err.Error())
+		case len(found) == 0:
+			lines = []string{out.p.dim("✓ nothing left over")}
+		}
+		for _, l := range found {
+			lines = append(lines, out.p.change("-")+" "+l.label)
+		}
+		out.finish(t, indentItems(lines)...)
+		items = append(items, found...)
+	}
 	if len(items) == 0 {
 		if !failed {
 			out.line("")
@@ -137,12 +170,12 @@ func (r *Runner) Prune(ctx context.Context, targets []target) error {
 // asked.
 func (r *Runner) pruneOne(out *renderer, l *leftover) (bool, error) {
 	if l.after != nil && !l.after.removed {
-		out.item(out.p.dim("- " + l.h.name + ": " + l.label + "  kept with " + l.after.label))
+		out.item(out.p.dim("- " + l.place() + ": " + l.label + "  kept with " + l.after.label))
 		return true, nil
 	}
-	prompt := fmt.Sprintf("Remove %s from %s? ", l.label, l.h.name)
+	prompt := fmt.Sprintf("Remove %s from %s? ", l.label, l.place())
 	if l.question != "" {
-		prompt = l.h.name + ": " + l.question + "? "
+		prompt = l.place() + ": " + l.question + "? "
 	}
 	keep, keepWord, kept := l.ignore, "ignore", "ignored"
 	if l.forget != nil {
@@ -169,7 +202,7 @@ func (r *Runner) pruneOne(out *renderer, l *leftover) (bool, error) {
 	}
 	keeping := keep != nil && (answer == keepWord[:1] || answer == keepWord)
 	if !keeping && answer != "y" && answer != "yes" {
-		out.item(out.p.dim("- " + l.h.name + ": " + l.label + "  kept"))
+		out.item(out.p.dim("- " + l.place() + ": " + l.label + "  kept"))
 		return true, nil
 	}
 	act := l.remove
@@ -177,22 +210,22 @@ func (r *Runner) pruneOne(out *renderer, l *leftover) (bool, error) {
 		act = keep
 	}
 	if err := act(); err != nil {
-		out.item(out.p.failure(l.h.name + ": " + l.label + ": " + err.Error())...)
+		out.item(out.p.failure(l.place() + ": " + l.label + ": " + err.Error())...)
 		return false, nil
 	}
 	if keeping {
-		out.item(out.p.dim("- " + l.h.name + ": " + l.label + "  " + kept))
+		out.item(out.p.dim("- " + l.place() + ": " + l.label + "  " + kept))
 		return true, nil
 	}
 	l.removed = true
-	out.item(out.p.ok("✓") + " " + l.h.name + ": " + l.label)
+	out.item(out.p.ok("✓") + " " + l.place() + ": " + l.label)
 	return true, nil
 }
 
 func previewLines(l *leftover, p palette) []string {
 	shown, err := l.preview()
 	if err != nil {
-		return p.failure(l.h.name + ": " + l.label + ": " + err.Error())
+		return p.failure(l.place() + ": " + l.label + ": " + err.Error())
 	}
 	lines := make([]string, 0, len(shown.Lines)+1)
 	for _, line := range shown.Lines {

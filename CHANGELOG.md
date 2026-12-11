@@ -14,6 +14,15 @@
 - `ssh_known_hosts` writes the keys sensible pins for every host to
   `/etc/ssh/ssh_known_hosts`, including keys hosts move to in the same apply
 
+### Tailnet
+
+- `tailnet` in `sensible.yml` keeps a Tailscale tailnet's grants and IP sets,
+  leaving the rest of its policy file as written
+- Roles declare grants with `tailnet_grants`, naming nodes by machine name,
+  and the nodes they bring onto the tailnet with `tailnet_nodes`
+- Named nodes have key expiry turned off, unsigned nodes are reported for
+  tailnet lock, and prune offers nodes nothing names
+
 ### Other changes
 
 - `xfconf` settings can set arrays, by giving a list as the `value`

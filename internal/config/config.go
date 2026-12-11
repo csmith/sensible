@@ -249,6 +249,11 @@ type Config struct {
 	// OIDCAPIs are the OIDC provider's APIs, by identifier, which are also
 	// set up from the controller.
 	OIDCAPIs map[string]OIDCAPIConfig `yaml:"oidc_apis"`
+	// TailnetGrants and TailnetNodes are the tailnet's grants, by what's
+	// reached, and the nodes the host's roles bring onto it. They're set up
+	// from the controller, from every host's roles: see TailnetDeclared.
+	TailnetGrants map[string][]TailnetGrantConfig `yaml:"tailnet_grants"`
+	TailnetNodes  map[string]TailnetNodeConfig    `yaml:"tailnet_nodes"`
 	// Stacks come from the host's roles that have a docker-compose.yml,
 	// rather than from a module, and are in name order.
 	Stacks []Stack `yaml:"-"`
@@ -1294,6 +1299,8 @@ type Repo struct {
 	identityCommand []string
 	dns             DNSSettings
 	oidc            OIDCSettings
+	tailnet         TailnetSettings
+	tailnetState    TailnetState
 	keys            *keyring
 	// roles maps every role, including child roles, to its children.
 	roles map[string][]string
@@ -1352,6 +1359,9 @@ func Open(dir string, identity IdentitySource) (*Repo, error) {
 		return nil, err
 	}
 	if err := r.readDNSState(); err != nil {
+		return nil, err
+	}
+	if err := r.readTailnetState(); err != nil {
 		return nil, err
 	}
 	if err := r.readBootstrapKey(); err != nil {
@@ -2069,6 +2079,11 @@ func (r *Repo) checkRole(role string, topLevel bool) error {
 			v, err := parseVariant(e.Name())
 			if err != nil {
 				return fmt.Errorf("%s: %w", file, err)
+			}
+			if v.os != "" {
+				if err := r.checkOSVariantTailnet(filepath.Join("roles", role, e.Name())); err != nil {
+					return err
+				}
 			}
 			r.variants[role] = append(r.variants[role], v)
 			hasVariant = true

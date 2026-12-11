@@ -1,0 +1,13 @@
+// The tailnet's policy.
+{
+	// Who can reach what.
+	"acls": [
+		{"action": "accept", "src": ["*"], "dst": ["*:*"]}, // for now
+	],
+
+	"grants": [
+		{"src": ["*"], "dst": ["*"], "ip": ["*"]},
+	],
+
+	"tagOwners": {"tag:ci": ["autogroup:admin"]},
+}

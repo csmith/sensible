@@ -88,6 +88,7 @@ Each module is documented on its own page:
 - [Backups](backups.md): `backups` and `restic`
 - [Certificates](certificates.md): `certs`
 - [OIDC](oidc.md): `oidc_clients` and `oidc_apis`
+- [Tailnet](tailnet.md): `tailnet_grants` and `tailnet_nodes`
 
 A module named without settings is still turned on:
 

@@ -451,6 +451,23 @@ func (r *renderer) dnsLines(dns dnsPlan) []string {
 	return r.crossHostLines(changes, dns.warnings, dns.errs, dns.unchanged)
 }
 
+// tailnetLines shows the tailnet's planned changes, with a diff of each
+// section of the policy file that changes, and the nodes waiting to join.
+func (r *renderer) tailnetLines(p tailnetPlan) []string {
+	var out []string
+	// The sections' lines come first.
+	for i, l := range r.crossHostLines(p.lines(), nil, nil, 0) {
+		out = append(out, l)
+		if i < len(p.sections) {
+			out = append(out, indentItems(r.p.diff(p.sections[i].diff()))...)
+		}
+	}
+	for _, name := range p.waiting {
+		out = append(out, itemIndent+r.p.change("?")+" node "+name+r.p.dim("  waiting to join the tailnet"))
+	}
+	return append(out, r.crossHostLines(nil, p.warnings, p.errs, p.unchanged)...)
+}
+
 // crossHostLines shows the planned changes of a cross-host step. Each
 // change starts with "+", "-" or "~" and a space.
 func (r *renderer) crossHostLines(changes, warnings []string, errs []error, unchanged int) []string {

@@ -1,0 +1,11 @@
+params:
+  port: "tcp:443"
+partials:
+  - {partial: proxy, name: "app-{host}"}
+tailnet_grants:
+  db:
+    - ip: ["tcp:5432"]
+      from: ["app-{host}"]
+  "app-{host}":
+    - ip: [!param port]
+      from: [ipset:personal]

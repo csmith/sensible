@@ -78,6 +78,7 @@ Each area a role can configure has a page of its own:
   issues
 - [DNS](docs/dns.md): records for hosts and the names they serve
 - [OIDC](docs/oidc.md): clients and APIs in an OIDC provider
+- [Tailnet](docs/tailnet.md): a tailnet's grants, IP sets and nodes
 
 ## Licence
 
