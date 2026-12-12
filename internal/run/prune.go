@@ -189,12 +189,12 @@ func (r *Runner) pruneOne(out *renderer, l *leftover) (bool, error) {
 	if l.forget != nil {
 		keep, keepWord, kept = l.forget, "forget", "forgotten"
 	}
-	choices := "y/N"
+	choices := pruneYesNo
 	if keep != nil {
-		choices += "/" + keepWord[:1]
+		choices += ", " + keepWord[:1] + "=" + keepWord
 	}
 	if l.preview != nil {
-		choices += "/p"
+		choices += ", p=preview"
 	}
 	var answer string
 	for {
@@ -219,22 +219,34 @@ func (r *Runner) pruneOne(out *renderer, l *leftover) (bool, error) {
 	return doLeftover(out, l, l.remove, ""), nil
 }
 
-// pruneEach asks whether to remove all of a group of leftovers, or to ask
-// about each.
+const pruneYesNo = "y=yes, n=no (default)"
+
+// pruneEach lists a group of leftovers and asks whether to remove them all
+// or to ask about each.
 func (r *Runner) pruneEach(out *renderer, l *leftover) (bool, error) {
-	prompt := fmt.Sprintf("Remove %s from %s? [y/N/e/p] ", l.label, l.place())
+	var lines []string
+	extra := 0
+	for _, m := range l.each {
+		lines = append(lines, "  "+m.label)
+		if len(m.with) > 0 {
+			lines = append(lines, out.p.dim("    "+alsoRemoves(m.with)))
+			extra += len(m.with)
+		}
+	}
+	label := l.label
+	if extra > 0 {
+		label += fmt.Sprintf(" and %d more (%d listed)", extra, len(l.each)+extra)
+	}
+	prompt := fmt.Sprintf("Remove %s from %s? [%s, e=ask individually, p=show list] ", label, l.place(), pruneYesNo)
 	for {
+		out.item(slices.Clone(lines)...)
 		answer, err := r.Ask(prompt)
 		if err != nil {
 			return false, err
 		}
 		switch answer {
 		case "p", "preview":
-			var lines []string
-			for _, m := range l.each {
-				lines = append(append(lines, "  "+m.label), withLines(m, out.p)...)
-			}
-			out.item(lines...)
+			continue
 		case "e", "each":
 			ok := true
 			for _, m := range l.each {
@@ -274,11 +286,8 @@ func doLeftover(out *renderer, l *leftover, act func() error, kept string) bool 
 	return true
 }
 
-func withLines(l *leftover, p palette) []string {
-	if len(l.with) == 0 {
-		return nil
-	}
-	return []string{p.dim("    with " + strings.Join(l.with, ", "))}
+func alsoRemoves(names []string) string {
+	return "also removes: " + strings.Join(names, ", ")
 }
 
 func previewLines(l *leftover, p palette) []string {
@@ -332,7 +341,7 @@ func (h *hostRun) findLeftovers() {
 			} else if len(l.with) > 0 {
 				l.preview = func() (host.Previewed, error) {
 					return host.Previewed{
-						Lines: []string{"with " + strings.Join(l.with, ", ")},
+						Lines: []string{alsoRemoves(l.with)},
 					}, nil
 				}
 			}

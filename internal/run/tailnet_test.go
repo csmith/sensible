@@ -446,9 +446,9 @@ func TestPrune_offersTailnetNodesNothingDeclares(t *testing.T) {
 		return nil
 	}
 	answers := map[string]string{
-		"Remove node gone from the tailnet? [y/N/f] ":  "f",
-		"Remove node old from the tailnet? [y/N/f] ":   "y",
-		"Remove node phone from the tailnet? [y/N/i] ": "i",
+		"Remove node gone from the tailnet? [y=yes, n=no (default), f=forget] ":  "f",
+		"Remove node old from the tailnet? [y=yes, n=no (default), f=forget] ":   "y",
+		"Remove node phone from the tailnet? [y=yes, n=no (default), i=ignore] ": "i",
 	}
 	f.runner.Ask = func(prompt string) (string, error) {
 		f.confirmed = append(f.confirmed, prompt)
@@ -460,9 +460,9 @@ func TestPrune_offersTailnetNodesNothingDeclares(t *testing.T) {
 	assert.Equal(
 		t,
 		[]string{
-			"Remove node gone from the tailnet? [y/N/f] ",
-			"Remove node old from the tailnet? [y/N/f] ",
-			"Remove node phone from the tailnet? [y/N/i] ",
+			"Remove node gone from the tailnet? [y=yes, n=no (default), f=forget] ",
+			"Remove node old from the tailnet? [y=yes, n=no (default), f=forget] ",
+			"Remove node phone from the tailnet? [y=yes, n=no (default), i=ignore] ",
 		},
 		f.confirmed,
 	)

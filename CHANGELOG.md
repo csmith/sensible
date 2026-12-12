@@ -38,8 +38,8 @@
   ready with `ready_when`
 - `first_start` runs a command when a stack's service starts for the first
   time, and shows its output at the end of the run
-- Prune keeps what sensible put on a host by forgetting it (`f`), rather than
-  ignoring it in the host's state file
+- Prune labels its choices, lists grouped leftovers before asking, and keeps
+  what sensible put on a host by forgetting it (`f`) rather than ignoring it
 - Prune asks about unused generated secrets by name, such as
   `app.db_password`, without warning about volumes
 

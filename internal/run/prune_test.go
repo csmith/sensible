@@ -19,8 +19,8 @@ var pruneResources = host.ResourceList{
 func TestPrune_asksBeforeRemovingEachLeftover(t *testing.T) {
 	f := newRunnerFixture(t, pruneResources)
 	answers := map[string]string{
-		"Remove /srv/volumes/old from acidburn? [y/N/p] ":   "y",
-		"Remove /srv/volumes/older from acidburn? [y/N/p] ": "n",
+		"Remove /srv/volumes/old from acidburn? [y=yes, n=no (default), p=preview] ":   "y",
+		"Remove /srv/volumes/older from acidburn? [y=yes, n=no (default), p=preview] ": "n",
 	}
 	f.runner.Ask = func(prompt string) (string, error) {
 		f.confirmed = append(f.confirmed, prompt)
@@ -68,7 +68,13 @@ func TestPrune_ignoreAnswerRecordsTheLeftover(t *testing.T) {
 	err := f.runner.Prune(t.Context(), []target{f.target("acidburn", agent)})
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"Remove /srv/volumes/old from acidburn? [y/N/i/p] "}, f.confirmed)
+	assert.Equal(
+		t,
+		[]string{
+			"Remove /srv/volumes/old from acidburn? [y=yes, n=no (default), i=ignore, p=preview] ",
+		},
+		f.confirmed,
+	)
 	assert.Equal(t, []string{"volumes:/srv/volumes /srv/volumes/old"}, ignored)
 	assert.Empty(t, agent.removed)
 	assert.Equal(
@@ -111,8 +117,8 @@ func TestPrune_forgetAnswerDropsTheRecordInsteadOfIgnoring(t *testing.T) {
 	assert.Equal(
 		t,
 		[]string{
-			"Remove /srv/volumes/old from acidburn? [y/N/i/p] ",
-			"Remove /srv/volumes/written from acidburn? [y/N/f/p] ",
+			"Remove /srv/volumes/old from acidburn? [y=yes, n=no (default), i=ignore, p=preview] ",
+			"Remove /srv/volumes/written from acidburn? [y=yes, n=no (default), f=forget, p=preview] ",
 		},
 		f.confirmed,
 	)
@@ -145,7 +151,8 @@ func TestPrune_previewShowsAPathThenAsksAgain(t *testing.T) {
 	err := f.runner.Prune(t.Context(), []target{f.target("acidburn", agent)})
 
 	require.NoError(t, err)
-	assert.Equal(t, slices.Repeat([]string{"Remove /srv/volumes/old from acidburn? [y/N/p] "}, 3), f.confirmed)
+	wantPrompt := "Remove /srv/volumes/old from acidburn? [y=yes, n=no (default), p=preview] "
+	assert.Equal(t, slices.Repeat([]string{wantPrompt}, 3), f.confirmed)
 	assert.Equal(t, []string{"/srv/volumes/old"}, agent.removed)
 	preview := "    data/\n    data/\\x1b[2Jfile\n    … 3 more entries\n"
 	assert.Equal(t, 2, strings.Count(f.out.String(), preview))
@@ -188,7 +195,7 @@ func TestPrune_offersNoPreviewOfLeftoversThatArentPaths(t *testing.T) {
 	err := f.runner.Prune(t.Context(), []target{f.target("acidburn", agent)})
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"Remove user bob from acidburn? [y/N] "}, f.confirmed)
+	assert.Equal(t, []string{"Remove user bob from acidburn? [y=yes, n=no (default)] "}, f.confirmed)
 	assert.NotContains(t, agent.messages(), "Preview")
 }
 
@@ -296,10 +303,10 @@ func TestPrune_offersSecretsOnceTheirVolumesAreRemoved(t *testing.T) {
 	f := newRunnerFixture(t, nil)
 	dropped := withUnusedSecrets(f, "app", "kept", "gone")
 	answers := map[string]string{
-		"Remove /srv/volumes/app from acidburn? [y/N/p] ":             "y",
-		"Remove /srv/volumes/kept from acidburn? [y/N/p] ":            "n",
-		"acidburn: remove unused secrets app.db, app.token? [y/N] ":   "y",
-		"acidburn: remove unused secrets gone.db, gone.token? [y/N] ": "y",
+		"Remove /srv/volumes/app from acidburn? [y=yes, n=no (default), p=preview] ":    "y",
+		"Remove /srv/volumes/kept from acidburn? [y=yes, n=no (default), p=preview] ":   "n",
+		"acidburn: remove unused secrets app.db, app.token? [y=yes, n=no (default)] ":   "y",
+		"acidburn: remove unused secrets gone.db, gone.token? [y=yes, n=no (default)] ": "y",
 	}
 	f.runner.Ask = func(prompt string) (string, error) {
 		f.confirmed = append(f.confirmed, prompt)
@@ -317,10 +324,10 @@ func TestPrune_offersSecretsOnceTheirVolumesAreRemoved(t *testing.T) {
 	assert.Equal(
 		t,
 		[]string{
-			"Remove /srv/volumes/app from acidburn? [y/N/p] ",
-			"Remove /srv/volumes/kept from acidburn? [y/N/p] ",
-			"acidburn: remove unused secrets app.db, app.token? [y/N] ",
-			"acidburn: remove unused secrets gone.db, gone.token? [y/N] ",
+			"Remove /srv/volumes/app from acidburn? [y=yes, n=no (default), p=preview] ",
+			"Remove /srv/volumes/kept from acidburn? [y=yes, n=no (default), p=preview] ",
+			"acidburn: remove unused secrets app.db, app.token? [y=yes, n=no (default)] ",
+			"acidburn: remove unused secrets gone.db, gone.token? [y=yes, n=no (default)] ",
 		},
 		f.confirmed,
 	)
@@ -342,7 +349,7 @@ func TestPrune_keepsSecretsWhenTheirVolumeRemovalFails(t *testing.T) {
 	err := f.runner.Prune(t.Context(), []target{f.target("acidburn", agent)})
 
 	require.ErrorIs(t, err, errFailed)
-	assert.Equal(t, []string{"Remove /srv/volumes/app from acidburn? [y/N/p] "}, f.confirmed)
+	assert.Equal(t, []string{"Remove /srv/volumes/app from acidburn? [y=yes, n=no (default), p=preview] "}, f.confirmed)
 	assert.Empty(t, *dropped)
 }
 
@@ -388,7 +395,7 @@ func TestPrune_offersSecretsOfStacksStillThere(t *testing.T) {
 	assert.Equal(
 		t,
 		[]string{
-			"acidburn: remove unused secret app.old? [y/N] ",
+			"acidburn: remove unused secret app.old? [y=yes, n=no (default)] ",
 		},
 		f.confirmed,
 	)
@@ -414,24 +421,28 @@ func unneededAgent() *fakeAgent {
 	}
 }
 
-func TestPrune_offersAGroupOfLeftoversTogether(t *testing.T) {
+const unneededGroupPrompt = "Remove 3 unneeded things and 2 more (5 listed) from acidburn? " +
+	"[y=yes, n=no (default), e=ask individually, p=show list] "
+
+func TestPrune_listsTheGroupBeforeAsking(t *testing.T) {
 	f := newRunnerFixture(t, unneededResources)
+	agent := unneededAgent()
 	answers := []string{"p", "y"}
+	list := "    package lib32-a\n      also removes: lib32-x, lib32-y\n    package lib32-b\n    package lib32-c\n"
 	f.runner.Ask = func(prompt string) (string, error) {
 		f.confirmed = append(f.confirmed, prompt)
+		assert.Equal(t, len(f.confirmed), strings.Count(f.out.String(), list))
 		answer := answers[0]
 		answers = answers[1:]
 		return answer, nil
 	}
-	agent := unneededAgent()
 
 	err := f.runner.Prune(t.Context(), []target{f.target("acidburn", agent)})
 
 	require.NoError(t, err)
-	assert.Equal(t, slices.Repeat([]string{"Remove 3 unneeded things from acidburn? [y/N/e/p] "}, 2), f.confirmed)
+	assert.Equal(t, slices.Repeat([]string{unneededGroupPrompt}, 2), f.confirmed)
 	assert.Equal(t, []string{"package lib32-a", "package lib32-b", "package lib32-c"}, agent.removed)
 	assert.Contains(t, f.out.String(), "- 3 unneeded things\n")
-	assert.Contains(t, f.out.String(), "    package lib32-a\n      with lib32-x, lib32-y\n    package lib32-b\n")
 	assert.Contains(t, f.out.String(), "  ✓ acidburn: package lib32-c\n")
 }
 
@@ -448,10 +459,10 @@ func TestPrune_asksAboutEachOfAGroupOnRequest(t *testing.T) {
 		}, nil
 	}
 	answers := map[string][]string{
-		"Remove 3 unneeded things from acidburn? [y/N/e/p] ": {"e"},
-		"Remove package lib32-a from acidburn? [y/N/i/p] ":   {"p", "y"},
-		"Remove package lib32-b from acidburn? [y/N/i] ":     {"i"},
-		"Remove package lib32-c from acidburn? [y/N/i] ":     {"n"},
+		unneededGroupPrompt: {"e"},
+		"Remove package lib32-a from acidburn? [y=yes, n=no (default), i=ignore, p=preview] ": {"p", "y"},
+		"Remove package lib32-b from acidburn? [y=yes, n=no (default), i=ignore] ":            {"i"},
+		"Remove package lib32-c from acidburn? [y=yes, n=no (default), i=ignore] ":            {"n"},
 	}
 	f.runner.Ask = func(prompt string) (string, error) {
 		f.confirmed = append(f.confirmed, prompt)
@@ -467,7 +478,7 @@ func TestPrune_asksAboutEachOfAGroupOnRequest(t *testing.T) {
 	assert.Len(t, f.confirmed, 5)
 	assert.Equal(t, []string{"package lib32-a"}, agent.removed)
 	assert.Equal(t, []string{"unneeded-packages package lib32-b"}, ignored)
-	assert.Contains(t, f.out.String(), "    with lib32-x, lib32-y\n")
+	assert.Contains(t, f.out.String(), "\n    also removes: lib32-x, lib32-y\n")
 	assert.Contains(t, f.out.String(), "  - acidburn: package lib32-c  kept\n")
 }
 
@@ -483,6 +494,6 @@ func TestPrune_offersALoneMemberOfAGroupOnItsOwn(t *testing.T) {
 	err := f.runner.Prune(t.Context(), []target{f.target("acidburn", agent)})
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"Remove package lib32-a from acidburn? [y/N/p] "}, f.confirmed)
+	assert.Equal(t, []string{"Remove package lib32-a from acidburn? [y=yes, n=no (default), p=preview] "}, f.confirmed)
 	assert.Equal(t, []string{"package lib32-a"}, agent.removed)
 }

@@ -192,16 +192,14 @@ more, such as packages it installed, a stack's volumes or an account.
 Prune lists those leftovers and asks about each:
 
 ```text
-Remove /srv/volumes/old-stack from web1? [y/N/i/p]
+Remove /srv/volumes/old-stack from web1? [y=yes, n=no (default), i=ignore, p=preview]
 ```
 
-Answering `p` shows what's at a path, or what else removing a package removes,
-before asking again. Packages nothing needs any more can be many at once, so
-they're offered together, and answering `e` asks about each instead:
-
-```text
-Remove 92 packages installed as dependencies that nothing needs from desktop? [y/N/e/p]
-```
+Answering `p` shows what's at a path, or which dependencies go with a package,
+before asking again. For a group, prune lists the items before asking. An
+`also removes:` line names dependencies that go with the package above it;
+those dependencies count toward the number listed in the question. Use `e`
+to ask about each package separately or `p` to show the list again.
 
 To keep a leftover, and stop apply and prune mentioning it again:
 

@@ -635,7 +635,13 @@ func TestPrune_offersOIDCAPIsNoLongerDeclared(t *testing.T) {
 	})
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"Remove OIDC API " + testIdentifier + " from acidburn? [y/N/f] "}, f.confirmed)
+	assert.Equal(
+		t,
+		[]string{
+			"Remove OIDC API " + testIdentifier + " from acidburn? [y=yes, n=no (default), f=forget] ",
+		},
+		f.confirmed,
+	)
 	assert.Empty(t, f.pocketID.apis)
 	assert.Empty(t, f.apiRecords["acidburn"])
 }

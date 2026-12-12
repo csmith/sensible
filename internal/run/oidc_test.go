@@ -667,7 +667,7 @@ func TestPrune_offersOIDCClientsNoLongerDeclared(t *testing.T) {
 	})
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"Remove OIDC client old from acidburn? [y/N/f] "}, f.confirmed)
+	assert.Equal(t, []string{"Remove OIDC client old from acidburn? [y=yes, n=no (default), f=forget] "}, f.confirmed)
 	assert.Contains(t, f.out.String(), "  ✓ acidburn: OIDC client old\n")
 	assert.NotContains(t, f.pocketID.clients, "old")
 	assert.Contains(t, f.pocketID.clients, "kept")
@@ -1368,7 +1368,7 @@ func TestPrune_oidcClientNoHostDeclaresIsOfferedOnce(t *testing.T) {
 	})
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"Remove OIDC client app from acidburn? [y/N/f] "}, f.confirmed)
+	assert.Equal(t, []string{"Remove OIDC client app from acidburn? [y=yes, n=no (default), f=forget] "}, f.confirmed)
 	assert.NotContains(t, f.pocketID.clients, "app")
 	assert.Empty(t, f.records["acidburn"])
 	assert.Empty(t, f.records["smarts"])
