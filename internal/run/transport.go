@@ -92,11 +92,16 @@ func (o *OpenSSH) Start(ctx context.Context) (*AgentPipe, error) {
 	}, nil
 }
 
+// dialTimeout is how long to wait for a host to answer. One that's up
+// answers in well under a second; one that's off never does, and the
+// kernel would otherwise keep retrying for minutes.
+const dialTimeout = 10 * time.Second
+
 func dialSSH(ctx context.Context, address string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
 	if _, _, err := net.SplitHostPort(address); err != nil {
 		address = net.JoinHostPort(address, "22")
 	}
-	var d net.Dialer
+	d := net.Dialer{Timeout: dialTimeout}
 	conn, err := d.DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, err
