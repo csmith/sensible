@@ -230,30 +230,32 @@ func liveFor(w io.Writer) bool {
 // began. On a terminal it's drawn with a spinner until then; elsewhere its
 // head is written as soon as the tasks before it have finished.
 type task struct {
-	label     func(frame string) string
-	head      []string
-	body      []string
-	done      bool
+	label func(frame string) string
+	head  []string
+	body  []string
+	done  bool
+	// item is set for a task that writes lines under a header, which are
+	// drawn as soon as it finishes, while it waits its turn.
+	item      bool
 	headShown bool
 }
 
 // beginSection starts a task that writes a whole section.
 func (r *renderer) beginSection(title string) *task {
-	return r.begin(
-		func(frame string) string { return r.p.paint("1;34", frame) + " " + r.p.bold(title) },
-		r.header(title),
-	)
+	return r.begin(&task{
+		label: func(frame string) string { return r.p.paint("1;34", frame) + " " + r.p.bold(title) },
+		head:  []string{r.header(title)},
+	})
 }
 
 // beginItem starts a task that writes a line under the current header.
 func (r *renderer) beginItem(text string) *task {
-	return r.begin(func(frame string) string { return itemIndent + frame + " " + text })
+	return r.begin(&task{label: func(frame string) string { return itemIndent + frame + " " + text }, item: true})
 }
 
-func (r *renderer) begin(label func(frame string) string, head ...string) *task {
+func (r *renderer) begin(t *task) *task {
 	r.lock()
 	defer r.unlock()
-	t := &task{label: label, head: head}
 	r.tasks = append(r.tasks, t)
 	r.flushLocked()
 	r.tickLocked()
@@ -297,20 +299,28 @@ func (r *renderer) flushLocked() {
 const spinnerFrames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 // drawLocked draws the unfinished tasks below everything written so far.
-// Finished tasks still waiting their turn lose their spinner.
+// Finished items still waiting their turn show their outcome, and finished
+// sections lose their spinner.
 func (r *renderer) drawLocked() {
 	r.upLocked()
 	frames := []rune(spinnerFrames)
 	frame := string(frames[r.frame%len(frames)])
 	width := r.width()
+	drawn := 0
 	for _, t := range r.tasks {
-		f := frame
-		if t.done {
-			f = " "
+		lines := []string{t.label(frame)}
+		switch {
+		case t.done && t.item:
+			lines = t.body
+		case t.done:
+			lines = []string{t.label(" ")}
 		}
-		// Lines are cut short of the terminal's width, as a wrapped line
-		// would throw off the count moving up relies on.
-		r.pending.WriteString(truncate(t.label(f), width-1) + "\x1b[K\n")
+		for _, l := range lines {
+			// Lines are cut short of the terminal's width, as a wrapped line
+			// would throw off the count moving up relies on.
+			r.pending.WriteString(truncate(l, width-1) + "\x1b[K\n")
+		}
+		drawn += len(lines)
 	}
 	for _, a := range r.inProgress {
 		label := itemIndent + frame + " " + a.name
@@ -321,7 +331,7 @@ func (r *renderer) drawLocked() {
 	}
 	// Clears anything left below from a longer list.
 	r.pending.WriteString("\x1b[J")
-	r.drawn = len(r.tasks) + len(r.inProgress)
+	r.drawn = drawn + len(r.inProgress)
 	r.moved = false
 }
 

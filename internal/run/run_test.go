@@ -983,10 +983,47 @@ func TestRendererDrawsUnfinishedTasks(t *testing.T) {
 	assert.Equal(t, []string{"> Connecting to agents", "  ⠋ acidburn", "  ⠋ smarts"}, screen(t, buf.String()))
 
 	r.finish(b, "  ✓ smarts")
-	assert.Equal(t, []string{"> Connecting to agents", "  ⠋ acidburn", "    smarts"}, screen(t, buf.String()))
+	assert.Equal(t, []string{"> Connecting to agents", "  ⠋ acidburn", "  ✓ smarts"}, screen(t, buf.String()))
 
 	r.finish(a, "  ✗ acidburn: refused")
 	assert.Equal(t, []string{"> Connecting to agents", "  ✗ acidburn: refused", "  ✓ smarts"}, screen(t, buf.String()))
+}
+
+func TestRendererDrawsFinishedItemsBelowUnfinishedOnes(t *testing.T) {
+	var buf bytes.Buffer
+	r := newLiveRenderer(&buf)
+	r.section("Connecting to agents")
+	a := r.beginItem("acidburn")
+	b := r.beginItem("smarts")
+	c := r.beginItem("penderghast")
+
+	r.finish(b, "  ✗ smarts: refused", "    more")
+	r.finish(c, "  ✓ penderghast")
+	assert.Equal(
+		t,
+		[]string{"> Connecting to agents", "  ⠋ acidburn", "  ✗ smarts: refused", "    more", "  ✓ penderghast"},
+		screen(t, buf.String()),
+	)
+
+	r.finish(a, "  ✓ acidburn")
+	assert.Equal(
+		t,
+		[]string{"> Connecting to agents", "  ✓ acidburn", "  ✗ smarts: refused", "    more", "  ✓ penderghast"},
+		screen(t, buf.String()),
+	)
+}
+
+func TestRendererBlanksFinishedSectionsBelowUnfinishedOnes(t *testing.T) {
+	var buf bytes.Buffer
+	r := newLiveRenderer(&buf)
+	a := r.beginSection("Resolving changes on acidburn")
+	r.finish(r.beginSection("Resolving changes on smarts"), "  ~ file /a")
+	assert.Equal(
+		t,
+		[]string{"⠋ Resolving changes on acidburn", "  Resolving changes on smarts"},
+		screen(t, buf.String()),
+	)
+	r.finish(a)
 }
 
 func TestRendererWritesSectionsAboveUnfinishedTasks(t *testing.T) {

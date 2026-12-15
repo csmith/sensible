@@ -42,6 +42,8 @@
   what sensible put on a host by forgetting it (`f`) rather than ignoring it
 - Prune asks about unused generated secrets by name, such as
   `app.db_password`, without warning about volumes
+- Hosts that don't answer are given up on after 10 seconds, and each host's
+  connection result shows as soon as it's known
 
 ## v1.0.0 - 2026-11-29
 
