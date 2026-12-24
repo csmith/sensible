@@ -196,8 +196,9 @@ A host's resources are applied in a fixed order by kind, whichever role
 declares them. `depends_on` lists roles that must be fully applied before any
 of a role's resources are touched, and `ready_when` is a command that must
 succeed, after a role's resources are applied, before the role counts as
-fully applied. The command runs as root with `sh -c`, and can use
-placeholders.
+fully applied. Any restarts and reloads that are due, such as those the role's
+`files` ask for, happen before the wait. The command runs as root with
+`sh -c`, and can use placeholders.
 
 Bringing up a new laptop, say, whose package repository is only reachable
 over Tailscale, and whose Tailscale settings need it logged in:

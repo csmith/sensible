@@ -89,12 +89,13 @@ func (e *engine) check(ctx context.Context, list ResourceList, send func(Checked
 }
 
 // apply re-checks and applies each resource, stopping at the first failure,
-// then runs the handlers that changed resources notified, and those owed
-// from earlier runs. Each change is sent as Applying before it's made and
-// Applied after. If send fails, it stops after the resource in progress but
-// still runs the due handlers. checkFailedAt is the position of the first
-// failure in the check that planned this apply, or -1; the clean-ups after
-// it are skipped, as the check skipped them.
+// then runs the handlers that changed resources notified, and those owed from
+// earlier runs. They run before the first Ready instead if there is one, as
+// it may be waiting for what they do. Each change is sent as Applying before
+// it's made and Applied after. If send fails, it stops after the resource in
+// progress but still runs the due handlers. checkFailedAt is the position of
+// the first failure in the check that planned this apply, or -1; the
+// clean-ups after it are skipped, as the check skipped them.
 func (e *engine) apply(ctx context.Context, list ResourceList, checkFailedAt int, send func(any) error) (bool, error) {
 	st := e.newRunState()
 	ctx = withRunState(ctx, st)
@@ -113,7 +114,27 @@ func (e *engine) apply(ctx context.Context, list ResourceList, checkFailedAt int
 			sendErr = send(Applying{ID: id, Handler: handler})
 		}
 	}
+	// Handlers run even if the run was cut short, so a validated config
+	// that was changed is still picked up.
+	runDue := func() {
+		hctx := context.WithoutCancel(ctx)
+		for _, h := range due.take() {
+			starting(h.ID(), true)
+			res := e.applyHandler(hctx, st, h)
+			failed = failed || res.Status == StatusFailed
+			e.record(res)
+			if sendErr == nil {
+				sendErr = send(res)
+			}
+		}
+	}
 	for i, r := range list {
+		if _, ok := r.(Ready); ok {
+			runDue()
+			if sendErr != nil || ctx.Err() != nil {
+				break
+			}
+		}
 		st.declare(r)
 		res := Applied{ID: r.ID(), Status: StatusSkipped}
 		if !failed && !skippedByCheck(r, i, checkFailedAt) {
@@ -139,22 +160,11 @@ func (e *engine) apply(ctx context.Context, list ResourceList, checkFailedAt int
 		}
 	}
 
-	// Handlers run even if the run was cut short, so a validated config
-	// that was changed is still picked up.
-	hctx := context.WithoutCancel(ctx)
-	for _, h := range due.list {
-		starting(h.ID(), true)
-		res := e.applyHandler(hctx, st, h)
-		failed = failed || res.Status == StatusFailed
-		e.record(res)
-		if sendErr == nil {
-			sendErr = send(res)
-		}
-	}
+	runDue()
 	return failed, sendErr
 }
 
-// dueHandlers are the handlers to run after the resources, each once.
+// dueHandlers are the handlers waiting to run, each once.
 type dueHandlers struct {
 	list ResourceList
 	seen map[string]bool
@@ -167,6 +177,14 @@ func (d *dueHandlers) add(handlers ResourceList) {
 			d.list = append(d.list, h)
 		}
 	}
+}
+
+// take returns the due handlers and clears them, so one that's notified again
+// runs again.
+func (d *dueHandlers) take() ResourceList {
+	list := d.list
+	d.list, d.seen = nil, map[string]bool{}
+	return list
 }
 
 func (e *engine) applyHandler(ctx context.Context, st *runState, h Resource) Applied {

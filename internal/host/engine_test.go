@@ -876,3 +876,107 @@ func TestEngine_FilesRestartTheirUnitOnceWhenTheyChange(t *testing.T) {
 	)
 	assert.Equal(t, []string{"systemctl restart tailscaled.service"}, sys.ran)
 }
+
+func TestEngine_RunsDueHandlersBeforeReady(t *testing.T) {
+	setup := func(t *testing.T, restartCode int) (*testSys, ResourceList) {
+		sys := newTestSys(t)
+		restarted := false
+		sys.commands["systemctl restart web"] = func(Cmd) Result {
+			restarted = restartCode == 0
+			return Result{Code: restartCode}
+		}
+		sys.commands["sh -c web status"] = func(Cmd) Result {
+			// Without a restart, the wait would never end.
+			if !restarted && len(sys.ran) > 20 {
+				panic("still waiting for a restart that hasn't run")
+			}
+			if !restarted {
+				return Result{Code: 1}
+			}
+			return Result{}
+		}
+		return sys, ResourceList{
+			File{
+				Path:    "/etc/web.conf",
+				Content: "new\n",
+				Notify: ResourceList{
+					ServiceAction{Name: "web", Action: "restart"},
+				},
+			},
+			Ready{Role: "web", Command: "web status"},
+		}
+	}
+
+	t.Run(
+		"changed in this run",
+		func(t *testing.T) {
+			sys, list := setup(t, 0)
+			_, applied := run(t, sys, list)
+			assert.Equal(
+				t,
+				[]string{"file:/etc/web.conf changed", "restart:web changed", "ready:web in-sync"},
+				statuses(applied),
+			)
+		},
+	)
+
+	t.Run(
+		"owed from an earlier run",
+		func(t *testing.T) {
+			sys, list := setup(t, 0)
+			sys.write("/etc/web.conf", "new\n")
+			require.NoError(t, newOwedJournal().owe(sys, nil, []string{"restart:web"}))
+			_, applied := run(t, sys, list)
+			assert.Equal(
+				t,
+				[]string{"file:/etc/web.conf in-sync", "restart:web changed", "ready:web in-sync"},
+				statuses(applied),
+			)
+		},
+	)
+
+	t.Run(
+		"a failure skips the wait",
+		func(t *testing.T) {
+			sys, list := setup(t, 1)
+			_, applied := run(t, sys, list)
+			assert.Equal(
+				t,
+				[]string{"file:/etc/web.conf changed", "restart:web failed", "ready:web skipped"},
+				statuses(applied),
+			)
+		},
+	)
+}
+
+func TestEngineApply_LostConnectionDuringHandlersSkipsReady(t *testing.T) {
+	var log []string
+	sys := newTestSys(t)
+	lost := errors.New("broken pipe")
+	e := &engine{sys: sys, log: io.Discard}
+
+	_, err := e.apply(
+		context.Background(),
+		ResourceList{
+			&fakeResource{
+				id:  "config",
+				log: &log,
+				notify: ResourceList{
+					&fakeResource{id: "restart", log: &log},
+				},
+			},
+			Ready{Role: "web", Command: "web status"},
+		},
+		-1,
+		func(msg any) error {
+			if a, ok := msg.(Applied); ok && a.Handler {
+				return lost
+			}
+			return nil
+		},
+	)
+
+	require.ErrorIs(t, err, lost)
+	assert.Equal(t, []string{"config", "restart"}, log)
+	assert.Empty(t, sys.ran)
+}
