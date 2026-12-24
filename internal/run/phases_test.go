@@ -60,7 +60,9 @@ func TestCompiled_phaseSplitsResourcesIntoRounds(t *testing.T) {
 				Settings: map[string]string{"accept-routes": "true"},
 			},
 			repoFile,
+			host.OwnedDir{Path: "/srv/compose/vpn", Recursive: true},
 			host.OwnedDir{Path: "/etc/repos.d"},
+			host.ComposeProjects{Path: "/srv/compose"},
 		},
 	}
 
@@ -73,7 +75,10 @@ func TestCompiled_phaseSplitsResourcesIntoRounds(t *testing.T) {
 				host.TailscaleSet{
 					Settings: map[string]string{},
 				},
+				host.OwnedDir{Path: "/srv/compose/vpn", Recursive: true},
+				// These would remove what the repo role declares.
 				host.OwnedDir{Path: "/etc/repos.d"},
+				host.ComposeProjects{Path: "/srv/compose"},
 			}, nil
 		},
 	)
@@ -84,7 +89,7 @@ func TestCompiled_phaseSplitsResourcesIntoRounds(t *testing.T) {
 		[]host.ResourceList{
 			{
 				vpnPackage,
-				host.OwnedDir{Path: "/etc/repos.d"},
+				host.OwnedDir{Path: "/srv/compose/vpn", Recursive: true},
 				vpnReady,
 			},
 			{
@@ -93,13 +98,15 @@ func TestCompiled_phaseSplitsResourcesIntoRounds(t *testing.T) {
 					Settings: map[string]string{"accept-routes": "true"},
 				},
 				repoFile,
+				host.OwnedDir{Path: "/srv/compose/vpn", Recursive: true},
 				host.OwnedDir{Path: "/etc/repos.d"},
+				host.ComposeProjects{Path: "/srv/compose"},
 			},
 		},
 		c.rounds,
 	)
 	assert.Equal(t, slices.Concat(c.rounds[1], host.ResourceList{vpnReady}), c.resources)
-	assert.Equal(t, []int{0, 1, 1, 0, 0}, c.phaseOf)
+	assert.Equal(t, []int{0, 1, 1, 0, 1, 1, 0}, c.phaseOf)
 }
 
 func TestCompiled_phaseLeavesRolesThatDontWaitAsTheyAre(t *testing.T) {

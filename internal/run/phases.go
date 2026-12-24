@@ -14,7 +14,7 @@ import (
 // of the roles in its phase and those before it, that are the same in the
 // full set, then waits for its roles to be ready. A resource that roles in
 // several phases build, such as a merged list, is left to the last round, as
-// is anything that removes what isn't declared. The last round is the full
+// is anything that removes what no role declares. The last round is the full
 // set, then waits for the last phase's roles. The plan checks the full set
 // and every wait, with phaseOf giving the phase of each. resources gives the
 // resources of some of the roles.
@@ -37,6 +37,10 @@ func (c *compiled) phase(cfg config.Config, resources func(roles []string) (host
 		}
 		var round host.ResourceList
 		for _, r := range some {
+			// Later roles' things would look undeclared to it.
+			if host.IsHostCleanUp(r) {
+				continue
+			}
 			i := slices.IndexFunc(full, func(f host.Resource) bool { return reflect.DeepEqual(f, r) })
 			if i < 0 {
 				continue

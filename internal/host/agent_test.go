@@ -161,6 +161,62 @@ func TestServe_HelloFactsCheckApplyBye(t *testing.T) {
 	assert.Equal(t, []string{"a", "h"}, scriptedApplied)
 }
 
+func TestServe_TriggerReachesAWatcherInALaterRound(t *testing.T) {
+	ta := startAgent(t, nil)
+	ta.receive(t)
+	sys := ta.agent.sys.(*testSys)
+	sys.on("systemctl restart app", "", 0)
+	cert := File{Path: "/srv/certs/web/tls.crt", Content: "renewed\n"}
+	sys.write(cert.Path, "expiring\n")
+	first := ResourceList{cert}
+	full := ResourceList{
+		cert,
+		Command{
+			Name:      "restart app",
+			Watch:     []string{cert.ID()},
+			ApplyArgv: []string{"systemctl", "restart", "app"},
+		},
+	}
+	check := func(list ResourceList) []string {
+		require.NoError(t, ta.ctrl.Send(Check{Resources: list}))
+		var got []Checked
+		for {
+			msg := ta.receive(t)
+			if c, ok := msg.(Checked); ok {
+				got = append(got, c)
+				continue
+			}
+			require.Equal(t, Done{}, msg)
+			return statuses(got)
+		}
+	}
+	apply := func() {
+		require.NoError(t, ta.ctrl.Send(Apply{}))
+		for {
+			if msg, ok := ta.receive(t).(Done); ok {
+				require.False(t, msg.Failed)
+				return
+			}
+		}
+	}
+
+	check(full)
+	check(first)
+	apply()
+	assert.NotContains(t, sys.ran, "systemctl restart app")
+
+	assert.Equal(t, []string{"file:/srv/certs/web/tls.crt in-sync", "command:restart app drifted"}, check(full))
+	apply()
+	assert.Contains(t, sys.ran, "systemctl restart app")
+
+	assert.Equal(
+		t,
+		[]string{"file:/srv/certs/web/tls.crt in-sync", "command:restart app in-sync"},
+		check(full),
+		"it's no longer owed once it's applied",
+	)
+}
+
 func TestServe_UnreadableOwedJournalIsAnError(t *testing.T) {
 	ta := startAgent(t, nil)
 	ta.receive(t)

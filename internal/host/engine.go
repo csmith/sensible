@@ -22,6 +22,10 @@ type engine struct {
 	// owed is what earlier runs left owed, as read before the last Check or
 	// Apply. Nil means nothing is.
 	owed *owedJournal
+	// watchers maps the ID of each watched resource in any Check so far to
+	// the IDs of those watching it. An Apply may be of only some of a host's
+	// resources, with the watchers in a later one, so it owes them too.
+	watchers map[string]map[string]bool
 }
 
 func (e *engine) newRunState() *runState {
@@ -37,6 +41,7 @@ func (e *engine) newRunState() *runState {
 // failures so the plan shows as much as possible, skipping only the
 // clean-ups. It returns the position of the first failure, or -1.
 func (e *engine) check(ctx context.Context, list ResourceList, send func(Checked) error) (int, error) {
+	e.noteWatchers(list)
 	st := e.newRunState()
 	ctx = withRunState(ctx, st)
 	failedAt, pending := -1, false
@@ -93,7 +98,6 @@ func (e *engine) check(ctx context.Context, list ResourceList, send func(Checked
 func (e *engine) apply(ctx context.Context, list ResourceList, checkFailedAt int, send func(any) error) (bool, error) {
 	st := e.newRunState()
 	ctx = withRunState(ctx, st)
-	watchers := watchersByWatched(list)
 	var (
 		failed  bool
 		sendErr error
@@ -113,7 +117,7 @@ func (e *engine) apply(ctx context.Context, list ResourceList, checkFailedAt int
 		st.declare(r)
 		res := Applied{ID: r.ID(), Status: StatusSkipped}
 		if !failed && !skippedByCheck(r, i, checkFailedAt) {
-			res = e.applyOne(ctx, st, r, watchers[r.ID()], starting)
+			res = e.applyOne(ctx, st, r, starting)
 		}
 
 		switch res.Status {
@@ -183,12 +187,11 @@ func skippedByCheck(r Resource, i, checkFailedAt int) bool {
 
 // applyOne records what r's change triggers as owed before applying it, so
 // a failure or a lost agent later in the run can't lose it, even if r
-// itself fails part way. watchers are the IDs of the resources watching r.
+// itself fails part way.
 func (e *engine) applyOne(
 	ctx context.Context,
 	st *runState,
 	r Resource,
-	watchers []string,
 	starting func(id string, handler bool),
 ) Applied {
 	res := Applied{ID: r.ID()}
@@ -207,6 +210,7 @@ func (e *engine) applyOne(
 				handlers = append(handlers, h.ID())
 			}
 		}
+		watchers := slices.Collect(maps.Keys(e.watchers[r.ID()]))
 		if err := st.owed.owe(e.sys, watchers, handlers); err != nil {
 			res.Status, res.Error = StatusFailed, "recording what its change triggers: "+err.Error()
 			return res
@@ -394,6 +398,15 @@ func (e *engine) record(res Applied) {
 	}
 }
 
+// IsHostCleanUp reports whether r removes what none of the host's resources
+// declare, unlike a stack's own OwnedDir, so must be applied with them all.
+func IsHostCleanUp(r Resource) bool {
+	if d, ok := r.(OwnedDir); ok && d.Recursive {
+		return false
+	}
+	return isCleanUp(r)
+}
+
 // isCleanUp reports whether r removes what earlier resources didn't declare,
 // which is only safe if they all succeeded.
 func isCleanUp(r Resource) bool {
@@ -509,18 +522,22 @@ type watcher interface {
 	watches() []string
 }
 
-// watchersByWatched maps the ID of each watched resource in list to the IDs
-// of those watching it.
-func watchersByWatched(list ResourceList) map[string][]string {
-	byWatched := map[string][]string{}
+func (e *engine) noteWatchers(list ResourceList) {
+	if e.watchers == nil {
+		e.watchers = map[string]map[string]bool{}
+	}
 	for _, r := range list {
-		if w, ok := r.(watcher); ok {
-			for _, id := range w.watches() {
-				byWatched[id] = append(byWatched[id], r.ID())
+		w, ok := r.(watcher)
+		if !ok {
+			continue
+		}
+		for _, id := range w.watches() {
+			if e.watchers[id] == nil {
+				e.watchers[id] = map[string]bool{}
 			}
+			e.watchers[id][r.ID()] = true
 		}
 	}
-	return byWatched
 }
 
 // runState is shared by the resources in one check or apply.
