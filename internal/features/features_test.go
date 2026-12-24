@@ -3056,6 +3056,34 @@ func TestResources_sshdManagedHostKey(t *testing.T) {
 		},
 	)
 
+	for _, family := range []string{debian, archLinux} {
+		t.Run(
+			"block removed keeps sshd on the pinned key on "+family,
+			func(t *testing.T) {
+				h := testHost(family)
+				if family == debian {
+					h.Config.AUR = nil
+				}
+				h.Config.SSHD = &config.SSHDConfig{}
+				h.HostKeyPin = HostKeyPinnedAlone
+				emptied, err := Resources(h)
+				require.NoError(t, err)
+
+				h.Config.SSHD = nil
+				rs, err := Resources(h)
+				require.NoError(t, err)
+				assert.Equal(t, emptied, rs)
+				dropIn, _ := find[host.File](rs, "file:"+sshdDropIn)
+				assert.Contains(t, dropIn.Content, "HostKey "+host.ManagedHostKeyPath+"\n")
+
+				h.HostKeyPin = HostKeyUnpinned
+				rs, err = Resources(h)
+				require.NoError(t, err)
+				assert.NotContains(t, ids(rs), "file:"+sshdDropIn)
+			},
+		)
+	}
+
 	t.Run(
 		"rejects HostKey in settings",
 		func(t *testing.T) {

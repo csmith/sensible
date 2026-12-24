@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"chameth.com/sensible/internal/config"
 	"chameth.com/sensible/internal/host"
 )
 
@@ -134,10 +135,15 @@ var sshdRepeatableSettings = []string{
 }
 
 func sshd(h Host) ([]host.Resource, error) {
-	c := h.Config.SSHD
-	if c == nil {
-		return nil, nil
+	if h.Config.SSHD == nil {
+		if h.HostKeyPin == HostKeyUnpinned {
+			return nil, nil
+		}
+		// The drop-in may name the only host key sshd has, so it stays
+		// declared for prune to leave alone.
+		h.Config.SSHD = &config.SSHDConfig{}
 	}
+	c := h.Config.SSHD
 	svc := sshdService(h)
 	reload := host.ServiceAction{Name: svc, Action: "reload"}
 	lines, listen, err := sshdLines(h)

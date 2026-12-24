@@ -110,8 +110,9 @@ pin in the same way. A run that stops part way can be run again, and picks up
 the key it had generated. The host's [SSHFP records](dns.md#ssh-host-keys)
 follow at the next apply.
 
-Turning the setting off leaves sshd offering the key it has, as it's the one
-pinned and the installer's keys are gone.
+Turning the setting off, or removing the whole `sshd` block, leaves sshd
+offering the key it has, as it's the one pinned and the installer's keys are
+gone.
 
 ### Over Tailscale SSH
 
