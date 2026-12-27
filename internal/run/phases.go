@@ -14,10 +14,11 @@ import (
 // of the roles in its phase and those before it, that are the same in the
 // full set, then waits for its roles to be ready. A resource that roles in
 // several phases build, such as a merged list, is left to the last round, as
-// is anything that removes what no role declares. The last round is the full
-// set, then waits for the last phase's roles. The plan checks the full set
-// and every wait, with phaseOf giving the phase of each. resources gives the
-// resources of some of the roles.
+// is anything that removes what no role declares. A parent's migration is
+// finished in the first round with all of its children's stacks. The last
+// round is the full set, then waits for the last phase's roles. The plan
+// checks the full set and every wait, with phaseOf giving the phase of each.
+// resources gives the resources of some of the roles.
 func (c *compiled) phase(cfg config.Config, resources func(roles []string) (host.ResourceList, error)) error {
 	last := len(cfg.Phases) - 1
 	if last < 0 || (last == 0 && len(cfg.Phases[0].Ready) == 0) {
@@ -41,6 +42,9 @@ func (c *compiled) phase(cfg config.Config, resources func(roles []string) (host
 			if host.IsHostCleanUp(r) {
 				continue
 			}
+			if !stacksInRound(r, round) {
+				continue
+			}
 			i := slices.IndexFunc(full, func(f host.Resource) bool { return reflect.DeepEqual(f, r) })
 			if i < 0 {
 				continue
@@ -59,6 +63,25 @@ func (c *compiled) phase(cfg config.Config, resources func(roles []string) (host
 		}
 	}
 	return nil
+}
+
+// stacksInRound reports whether every stack r needs to be up first is in the
+// round. A parent's migration finishes once all of its children's stacks are
+// up, which may be in later phases than the parent.
+func stacksInRound(r host.Resource, round host.ResourceList) bool {
+	m, ok := r.(host.Migration)
+	if !ok || m.Phase != host.PhaseAfter {
+		return true
+	}
+	return !slices.ContainsFunc(
+		m.Children,
+		func(dir string) bool {
+			return !slices.ContainsFunc(
+				round,
+				func(o host.Resource) bool { return o.ID() == host.ComposeStack{Dir: dir}.ID() },
+			)
+		},
+	)
 }
 
 func readies(p config.Phase) host.ResourceList {

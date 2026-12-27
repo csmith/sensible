@@ -109,6 +109,85 @@ func TestCompiled_phaseSplitsResourcesIntoRounds(t *testing.T) {
 	assert.Equal(t, []int{0, 1, 1, 0, 1, 1, 0}, c.phaseOf)
 }
 
+func TestCompiled_phaseFinishesAParentsMigrationOnceItsChildrenAreIn(t *testing.T) {
+	migration := func(phase string) host.Migration {
+		return host.Migration{
+			Parent:   "media",
+			Children: []string{"/srv/compose/one", "/srv/compose/two"},
+			Name:     "owner",
+			Phase:    phase,
+			On:       "1:1",
+		}
+	}
+	before, after := migration(host.PhaseBefore), migration(host.PhaseAfter)
+	one, two := host.ComposeStack{Dir: "/srv/compose/one"}, host.ComposeStack{Dir: "/srv/compose/two"}
+	stacks := map[string]host.Resource{"one": one, "two": two}
+	for _, tt := range []struct {
+		name    string
+		phases  []string
+		rounds  []host.ResourceList
+		phaseOf []int
+	}{
+		{
+			name:   "one child is later",
+			phases: []string{"one", "two", "tool"},
+			rounds: []host.ResourceList{
+				{before, one},
+				{before, one, two, after},
+				{before, one, two, after, repoPackage},
+			},
+			phaseOf: []int{0, 0, 1, 1, 2},
+		},
+		{
+			name:   "every child is later",
+			phases: []string{"", "one", "two", "tool"},
+			rounds: []host.ResourceList{
+				{before},
+				{before, one},
+				{before, one, two, after},
+				{before, one, two, after, repoPackage},
+			},
+			phaseOf: []int{0, 1, 2, 2, 3},
+		},
+	} {
+		t.Run(
+			tt.name,
+			func(t *testing.T) {
+				var cfg config.Config
+				for i, role := range tt.phases {
+					p := config.Phase{
+						Roles: []string{role},
+					}
+					if i == 0 {
+						p.Roles = append(p.Roles, "media")
+					}
+					cfg.Phases = append(cfg.Phases, p)
+				}
+				c := compiled{
+					resources: host.ResourceList{before, one, two, after, repoPackage},
+				}
+
+				err := c.phase(
+					cfg,
+					func(roles []string) (host.ResourceList, error) {
+						some := host.ResourceList{before}
+						for _, role := range []string{"one", "two"} {
+							if slices.Contains(roles, role) {
+								some = append(some, stacks[role])
+							}
+						}
+						return append(some, after), nil
+					},
+				)
+
+				require.NoError(t, err)
+				assert.Equal(t, tt.rounds, c.rounds)
+				assert.Equal(t, tt.phaseOf, c.phaseOf)
+			},
+		)
+	}
+}
+
 func TestCompiled_phaseLeavesRolesThatDontWaitAsTheyAre(t *testing.T) {
 	c := compiled{
 		resources: host.ResourceList{vpnPackage},
