@@ -41,3 +41,6 @@ To exercise a change on real hosts, follow the instructions at the top of
 - Keep `docs/` in step with config fields, features and commands: a change to
   what users write or run changes the page that covers it.
 - Features must handle both Debian and Arch hosts.
+- Running sensible in parallel on one configuration, or changing its files
+  during a run, isn't supported. Don't add code to handle it, or raise issues
+  about it.

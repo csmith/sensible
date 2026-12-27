@@ -18,6 +18,9 @@ command line, and each can also be set as an environment variable with the
 `SENSIBLE_` prefix, e.g. `SENSIBLE_CONFIG` for `--config`. `--debug` shows
 what the agents say on stderr.
 
+Only run one command at a time on a configuration, and don't change its files,
+such as by pulling, while one is running. sensible doesn't check for either.
+
 ## How a run works
 
 The controller, the `sensible` command, connects to each host over SSH as the
