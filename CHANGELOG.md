@@ -45,6 +45,13 @@
 - Hosts that don't answer are given up on after 10 seconds, and each host's
   connection result shows as soon as it's known
 
+### Bug fixes
+
+- Fix migrations being recorded when their stack fails to come up, repeating
+  when their value is corrected part way, and blocking hosts whose child
+  stacks are applied in different phases
+- The plan says when forgetting a migration deletes files it saved
+
 ## v1.0.0 - 2026-11-29
 
 _Initial release_

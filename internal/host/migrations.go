@@ -23,13 +23,12 @@ const (
 )
 
 // Migration runs commands around a stack's recreate when a value changes
-// from the one recorded when it last ran on the host. With no record, it
-// records the value without running anything, as there's nothing to
-// migrate from.
+// from the one recorded when it last ran on the host. The first value is
+// recorded without running anything, once the stack is up, as a stack that
+// never came up has nothing to migrate from.
 //
-// Each migration is listed twice: ahead of the stack's files, so a failure
-// leaves the stack untouched, and once the stack is up, where it's retried
-// alone if it fails.
+// It's listed twice: ahead of the stack's files, so a failure leaves them
+// untouched, and once the stack is up, where it's retried alone if it fails.
 type Migration struct {
 	// Stack is the stack's directory, where the commands run, with the
 	// variables in its .env. A parent role's migration has none.
@@ -63,14 +62,18 @@ func (r Migration) Check(_ context.Context, sys Sys) (Change, error) {
 	switch {
 	case err != nil:
 		return Change{}, err
-	case !ok && r.Phase == PhaseBefore:
+	case !ok && r.Phase == PhaseAfter:
 		return drift("record " + r.value().Shown + "\n"), nil
 	case !ok:
 		return Change{InSync: true}, nil
 	}
 	switch {
 	case rec.Pending != nil && r.Phase == PhaseAfter:
-		return drift(fmt.Sprintf("finish migrating %s → %s\n", rec.Shown, rec.Pending.Shown)), nil
+		diff := fmt.Sprintf("finish migrating %s → %s", rec.Shown, r.value().Shown)
+		if rec.Pending.Hash != r.value().Hash {
+			diff += "; before ran for an earlier value, " + rec.Pending.Shown
+		}
+		return drift(diff + "\n"), nil
 	case rec.Pending != nil || rec.Hash == r.value().Hash:
 		return Change{InSync: true}, nil
 	case r.Phase == PhaseBefore:
@@ -88,28 +91,28 @@ func (r Migration) Apply(ctx context.Context, sys Sys) error {
 	if r.Phase == PhaseBefore {
 		return r.before(ctx, sys, rec, ok)
 	}
-	if !ok || rec.Pending == nil {
+	if ok && rec.Pending == nil {
 		return fmt.Errorf("migration %s hasn't run its before phase", r.Name)
 	}
 	for _, dir := range r.stacks() {
 		if state(ctx).owed.triggers[ComposeStack{Dir: dir}.ID()] {
-			return fmt.Errorf("migration %s: stack %s hasn't been recreated since its before phase ran", r.Name, dir)
+			return fmt.Errorf("migration %s: stack %s hasn't been recreated yet", r.Name, dir)
 		}
 	}
-	if err := r.run(ctx, sys, r.After); err != nil {
-		return err
+	if ok {
+		if err := r.run(ctx, sys, r.After); err != nil {
+			return err
+		}
 	}
-	if err := r.write(sys, migrationRecord{migrationValue: *rec.Pending}); err != nil {
+	// The value may have changed since Before ran.
+	if err := r.write(sys, migrationRecord{migrationValue: r.value()}); err != nil {
 		return err
 	}
 	return sys.RemoveAll(r.workDir())
 }
 
 func (r Migration) before(ctx context.Context, sys Sys, rec migrationRecord, ok bool) error {
-	if !ok {
-		return r.write(sys, migrationRecord{migrationValue: r.value()})
-	}
-	if rec.Pending != nil || rec.Hash == r.value().Hash {
+	if !ok || rec.Pending != nil || rec.Hash == r.value().Hash {
 		return nil
 	}
 	// Before may stop the stacks, so they must be recreated, not just
@@ -219,12 +222,21 @@ func (r Migration) stacks() []string {
 
 func (r Migration) dir() string { return filepath.Join(MigrationsDir, r.stackName(), r.Name) }
 
-func (r Migration) workDir() string { return filepath.Join(r.dir(), "work") }
+const (
+	migrationWork       = "work"
+	migrationRecordFile = "record.json"
+)
 
-func (r Migration) recordPath() string { return filepath.Join(r.dir(), "record.json") }
+func (r Migration) workDir() string { return filepath.Join(r.dir(), migrationWork) }
+
+func (r Migration) recordPath() string { return filepath.Join(r.dir(), migrationRecordFile) }
 
 func (r Migration) record(sys Sys) (migrationRecord, bool, error) {
-	data, err := sys.ReadFile(r.recordPath())
+	return readMigrationRecord(sys, r.recordPath())
+}
+
+func readMigrationRecord(sys Sys, path string) (migrationRecord, bool, error) {
+	data, err := sys.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return migrationRecord{}, false, nil
 	}
@@ -233,7 +245,7 @@ func (r Migration) record(sys Sys) (migrationRecord, bool, error) {
 	}
 	var rec migrationRecord
 	if err := json.Unmarshal(data, &rec); err != nil {
-		return migrationRecord{}, false, fmt.Errorf("parsing %s: %w", r.recordPath(), err)
+		return migrationRecord{}, false, fmt.Errorf("parsing %s: %w", path, err)
 	}
 	return rec, true, nil
 }
@@ -256,10 +268,52 @@ func (r Migrations) Check(ctx context.Context, sys Sys) (Change, error) {
 	}
 	var diff strings.Builder
 	for _, path := range extra {
-		rel, _ := filepath.Rel(MigrationsDir, path)
-		diff.WriteString("forget migration " + rel + "\n")
+		paths := []string{path}
+		if filepath.Dir(path) == MigrationsDir {
+			names, err := sys.ReadDir(path)
+			if err != nil {
+				return Change{}, err
+			}
+			if len(names) > 0 {
+				paths = paths[:0]
+			}
+			for _, name := range names {
+				paths = append(paths, filepath.Join(path, name))
+			}
+		}
+		for _, p := range paths {
+			line, err := describeForgetting(sys, p)
+			if err != nil {
+				return Change{}, err
+			}
+			diff.WriteString(line)
+		}
 	}
 	return Change{InSync: len(extra) == 0, Diff: diff.String()}, nil
+}
+
+// describeForgetting says what's lost by removing the migration's directory
+// at path.
+func describeForgetting(sys Sys, path string) (string, error) {
+	name, _ := filepath.Rel(MigrationsDir, path)
+	line := "forget migration " + name
+	_, err := sys.Lstat(filepath.Join(path, migrationWork))
+	if errors.Is(err, fs.ErrNotExist) {
+		return line + "\n", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	rec, _, err := readMigrationRecord(sys, filepath.Join(path, migrationRecordFile))
+	if err != nil {
+		return "", err
+	}
+	if rec.Pending != nil {
+		line += fmt.Sprintf(", which is pending (%s → %s)", rec.Shown, rec.Pending.Shown)
+	} else {
+		line += ", whose before didn't finish"
+	}
+	return line + ", and delete the files it saved in $MIGRATION_DIR\n", nil
 }
 
 func (r Migrations) Apply(ctx context.Context, sys Sys) error {

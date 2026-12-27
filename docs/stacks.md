@@ -108,24 +108,65 @@ compose:
 
 `migrations` run commands around a stack's recreate when a value changes,
 such as a database's major version or a password. Each has `on`, the value to
-watch, and `before`, `after` or both. The first time a host sees a migration
-it only records the value, as there's nothing to migrate from, so a migration
-has to be deployed before the change it handles.
+watch, and `before`, `after` or both. The first apply that has a migration and
+brings the stack up only records the value, as there's nothing to migrate
+from, so a migration has to be deployed before the change it handles. Until
+an apply has done that, nothing is recorded and changing the value runs
+nothing. That includes a migration added to a stack that's been running for
+years, if the apply that adds it can't bring the stack up.
 
 ```yaml
 # roles/app/role.yml
+compose:
+  volumes:
+    database-16: {owner: 999, group: 999, mode: 0700}
+    database-17: {owner: 999, group: 999, mode: 0700}
 migrations:
   postgres-major:
     on: "17"
-    before: [sh, -c, "docker compose exec -T db pg_dumpall -U app > $MIGRATION_DIR/dump.sql"]
-    after: [sh, -c, "docker compose exec -T db psql -U app < $MIGRATION_DIR/dump.sql"]
+    before:
+      - sh
+      - -ec
+      - |
+        docker compose stop app
+        docker compose exec -T db pg_dumpall -U postgres --clean --if-exists > "$MIGRATION_DIR/dump.sql"
+    after:
+      - sh
+      - -ec
+      - |
+        docker compose stop app
+        docker compose exec -T db psql -U postgres < "$MIGRATION_DIR/dump.sql"
+        docker compose start app
 ```
 
-`before` runs ahead of the stack's files being changed, so a failure leaves
-the stack as it was, and the stack is then recreated. `after` runs once it's
-up, and is retried on its own if it fails. Both run in the stack's directory
-with the variables from its `.env`, and `$MIGRATION_DIR` is a directory kept
-from the start of `before` until `after` succeeds. `on` can be an `!age` or
+This moves the stack above to a new major version of PostgreSQL, whose image
+and `!volume` change along with `on`. Each major version needs a data
+directory of its own, as it can't read another's, which also keeps the old
+data until the new version is known to work. Everything that writes to the
+database is stopped before the dump is taken, and stays stopped if the stack
+then can't be recreated, as writes made after the dump would be lost when it's
+restored. The database itself is left running, so `before` can be retried.
+
+`before` runs ahead of the stack's files being changed, and the stack is then
+recreated. `after` runs once it's up, and is retried on its own if it fails.
+Both run in the stack's directory with the variables from its `.env`, and
+`$MIGRATION_DIR` is a directory kept from the start of `before` until `after`
+succeeds. What happens after a failure depends on whether `before` had
+succeeded:
+
+- If `before` fails or is interrupted, the stack's files haven't changed, but
+  anything `before` stopped stays stopped. The next apply runs it again with
+  an empty `$MIGRATION_DIR`, even if it had finished but that couldn't be
+  recorded, so it mustn't destroy, or take offline, what it would need to read
+  again. To give up instead, revert `on` along with the rest of the change:
+  the next apply recreates the stack as it was, and runs neither command.
+- Once `before` has succeeded, the migration is pending until `after` does.
+  `before` isn't run again, even if `on` changes, such as to correct an image
+  tag that couldn't be pulled. `after` runs against whatever the stack now
+  has, and that value is recorded. Reverting `on` doesn't cancel it: `after`
+  still runs, against the old version.
+
+`on` can be an `!age` or
 `!generated` secret, which is then hidden from plans and records, but the
 commands can't hold secrets; they read them from `compose.env`'s variables
 instead. Names are letters, digits, `-`, `_` and `.`.
@@ -151,8 +192,14 @@ migrations:
     before: [chown, -R, -h, "1000:1000", !volume library]
 ```
 
-Migrations can come from partials as well, and the records of migrations
-nothing declares any more are forgotten.
+When a host's roles [depend on each other](configuration.md#dependencies),
+`after` waits for the phase that brings up the last of the children's stacks.
+
+Migrations can come from partials as well. One that nothing declares any more,
+including under its old name if it's renamed, is forgotten once everything
+else has applied, along with anything in its `$MIGRATION_DIR`. If it's
+pending, `after` never runs and what `before` saved is deleted, which the plan
+points out, so finish a migration before removing or renaming it.
 
 ## First-start actions
 

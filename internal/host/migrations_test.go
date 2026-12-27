@@ -2,6 +2,8 @@ package host
 
 import (
 	"context"
+	"io"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -61,13 +63,180 @@ func TestMigration_FirstSeenRecordsWithoutRunning(t *testing.T) {
 
 	before, after, err := migrate(t, sys, "database-16")
 	require.NoError(t, err)
-	assert.Equal(t, "record database-16\n", before)
-	assert.Empty(t, after)
+	assert.Empty(t, before)
+	assert.Equal(t, "record database-16\n", after)
 	assert.Empty(t, sys.ran)
 
 	before, after, err = migrate(t, sys, "database-16")
 	require.NoError(t, err)
 	assert.Empty(t, before+after)
+}
+
+func TestMigration_FirstValueIsntRecordedUntilTheStackIsUp(t *testing.T) {
+	sys := newTestSys(t)
+	require.NoError(t, os.MkdirAll(sys.path("/srv/compose/web"), 0o755))
+	apply := func(on string) []string {
+		owed, err := readOwed(sys)
+		require.NoError(t, err)
+		compose := File{Path: "/srv/compose/web/docker-compose.yml", Content: on + "\n", Mode: 0o644}
+		list := ResourceList{
+			testMigration(PhaseBefore, on),
+			compose,
+			ComposeStack{
+				Dir:   "/srv/compose/web",
+				Watch: []string{compose.ID()},
+			},
+			testMigration(PhaseAfter, on),
+		}
+		e := &engine{sys: sys, log: io.Discard, owed: owed}
+		failedAt, err := e.check(context.Background(), list, func(Checked) error { return nil })
+		require.NoError(t, err)
+		require.Equal(t, -1, failedAt)
+		var got []Applied
+		_, err = e.apply(
+			context.Background(),
+			list,
+			failedAt,
+			func(msg any) error {
+				if a, ok := msg.(Applied); ok {
+					got = append(got, a)
+				}
+				return nil
+			},
+		)
+		require.NoError(t, err)
+		return statuses(got)
+	}
+	record := "/var/lib/sensible/migrations/web/major/record.json"
+
+	sys.on("docker compose *", "no such image", 1)
+	assert.Equal(
+		t,
+		[]string{
+			"migration-before:web/major in-sync",
+			"file:/srv/compose/web/docker-compose.yml changed",
+			"compose:/srv/compose/web failed",
+			"migration-after:web/major skipped",
+		},
+		apply("bad-tag"),
+	)
+	assert.False(t, sys.exists(record))
+
+	// Neither command is scripted, so running one would fail.
+	sys.on("docker compose *", "", 0)
+	assert.Equal(
+		t,
+		[]string{
+			"migration-before:web/major in-sync",
+			"file:/srv/compose/web/docker-compose.yml changed",
+			"compose:/srv/compose/web changed",
+			"migration-after:web/major changed",
+		},
+		apply("good-tag"),
+	)
+	assert.Contains(t, sys.read(record), "good-tag")
+}
+
+func TestMigration_FirstValueWaitsForEveryChild(t *testing.T) {
+	sys := newTestSys(t)
+	r := Migration{
+		Parent:   "apps",
+		Children: []string{"/srv/compose/apps-a", "/srv/compose/apps-b"},
+		Name:     "owner",
+		Phase:    PhaseAfter,
+		On:       "1:1",
+	}
+	st := newRunState()
+	st.owed.triggers["compose:/srv/compose/apps-b"] = true
+
+	err := r.Apply(withRunState(context.Background(), st), sys)
+
+	require.ErrorContains(t, err, "stack /srv/compose/apps-b hasn't been recreated yet")
+	assert.False(t, sys.exists("/var/lib/sensible/migrations/apps/owner/record.json"))
+}
+
+func TestMigration_PendingFinishesForTheCurrentValue(t *testing.T) {
+	for _, tt := range []struct {
+		name, on string
+		secret   bool
+		want     string
+	}{
+		{
+			name: "corrected",
+			on:   "c",
+			want: "finish migrating a → c; before ran for an earlier value, b\n",
+		},
+		{
+			name: "reverted",
+			on:   "a",
+			want: "finish migrating a → a; before ran for an earlier value, b\n",
+		},
+		{
+			name:   "secret",
+			on:     "c",
+			secret: true,
+			want:   "finish migrating (secret) → (secret); before ran for an earlier value, (secret)\n",
+		},
+	} {
+		t.Run(
+			tt.name,
+			func(t *testing.T) {
+				sys := newTestSys(t)
+				sys.on("dump", "", 0)
+				sys.on("restore", "", 0)
+				run := func(on string) (string, string, error) {
+					return migrateWith(
+						t,
+						sys,
+						func(phase string) Migration {
+							r := testMigration(phase, on)
+							r.Secret = tt.secret
+							return r
+						},
+					)
+				}
+				_, _, err := run("a")
+				require.NoError(t, err)
+				pending := testMigration(PhaseBefore, "b")
+				pending.Secret = tt.secret
+				require.NoError(t, pending.Apply(withRunState(context.Background(), newRunState()), sys))
+				sys.ran = nil
+
+				before, after, err := run(tt.on)
+				require.NoError(t, err)
+				assert.Empty(t, before)
+				assert.Equal(t, tt.want, after)
+				assert.Equal(t, []string{"cd /srv/compose/web && restore"}, sys.ran)
+
+				before, after, err = run(tt.on)
+				require.NoError(t, err)
+				assert.Empty(t, before+after, "it isn't migrated again")
+			},
+		)
+	}
+}
+
+func TestMigration_RevertingAFailedBeforeRecreatesTheStack(t *testing.T) {
+	sys := newTestSys(t)
+	_, _, err := migrate(t, sys, "a")
+	require.NoError(t, err)
+	sys.on("dump", "disk full", 1)
+	_, _, err = migrate(t, sys, "b")
+	require.Error(t, err)
+
+	st := newRunState()
+	st.owed, err = readOwed(sys)
+	require.NoError(t, err)
+	ctx := withRunState(context.Background(), st)
+	change, err := testMigration(PhaseBefore, "a").Check(ctx, sys)
+	require.NoError(t, err)
+	assert.True(t, change.InSync)
+	change, err = ComposeStack{Dir: "/srv/compose/web"}.Check(ctx, sys)
+	require.NoError(t, err)
+	assert.Equal(t, "recreate, owed from an earlier change\n", change.Diff)
+	change, err = testMigration(PhaseAfter, "a").Check(ctx, sys)
+	require.NoError(t, err)
+	assert.True(t, change.InSync)
 }
 
 func TestMigration_RunsAroundAChange(t *testing.T) {
@@ -164,7 +333,7 @@ func TestMigration_AfterWaitsForTheStackToBeRecreated(t *testing.T) {
 	st := newRunState()
 	st.owed = owed
 	err = testMigration(PhaseAfter, "b").Apply(withRunState(context.Background(), st), sys)
-	require.ErrorContains(t, err, "stack /srv/compose/web hasn't been recreated since its before phase ran")
+	require.ErrorContains(t, err, "stack /srv/compose/web hasn't been recreated yet")
 	assert.Equal(t, []string{"cd /srv/compose/web && dump"}, sys.ran)
 }
 
@@ -219,7 +388,7 @@ func TestMigration_ParentRecreatesItsChildren(t *testing.T) {
 
 func TestMigration_SecretIsntShownOrKept(t *testing.T) {
 	sys := newTestSys(t)
-	r := testMigration(PhaseBefore, "hunter2")
+	r := testMigration(PhaseAfter, "hunter2")
 	r.Secret = true
 
 	change := checkApply(t, sys, r)
@@ -238,10 +407,35 @@ func TestMigrations_ForgetsUndeclared(t *testing.T) {
 
 	change, err := Migrations{}.Check(ctx, sys)
 	require.NoError(t, err)
-	assert.Equal(t, "forget migration old\nforget migration web/gone\n", change.Diff)
+	assert.Equal(t, "forget migration old/major\nforget migration web/gone\n", change.Diff)
 
 	require.NoError(t, Migrations{}.Apply(ctx, sys))
 	assert.True(t, sys.exists("/var/lib/sensible/migrations/web/major/record.json"))
 	assert.False(t, sys.exists("/var/lib/sensible/migrations/web/gone"))
 	assert.False(t, sys.exists("/var/lib/sensible/migrations/old"))
+}
+
+func TestMigrations_SaysWhatForgettingDeletes(t *testing.T) {
+	sys := newTestSys(t)
+	dir := "/var/lib/sensible/migrations/"
+	sys.write(dir+"old/major/record.json", `{"hash":"1","shown":"16","pending":{"hash":"2","shown":"17"}}`)
+	sys.write(dir+"old/major/work/dump.sql", "data")
+	sys.write(dir+"web/gone/record.json", `{"hash":"1","shown":"16"}`)
+	sys.write(dir+"web/gone/work/dump.sql", "data")
+	st := newRunState()
+	st.declare(testMigration(PhaseBefore, "x"))
+	ctx := withRunState(context.Background(), st)
+
+	change, err := Migrations{}.Check(ctx, sys)
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		"forget migration old/major, which is pending (16 → 17), and delete the files it saved in $MIGRATION_DIR\n"+
+			"forget migration web/gone, whose before didn't finish, and delete the files it saved in $MIGRATION_DIR\n",
+		change.Diff,
+	)
+
+	require.NoError(t, Migrations{}.Apply(ctx, sys))
+	assert.False(t, sys.exists(dir+"old"))
+	assert.False(t, sys.exists(dir+"web/gone"))
 }
