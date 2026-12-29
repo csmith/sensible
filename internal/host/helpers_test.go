@@ -27,6 +27,10 @@ type testSys struct {
 
 func newTestSys(t *testing.T) *testSys {
 	t.Helper()
+	root := t.TempDir()
+	// The agent only follows links below directories that others can't write
+	// to, but TempDir's permissions depend on the umask.
+	require.NoError(t, os.Chmod(root, 0o755))
 	s := &testSys{
 		t:        t,
 		commands: map[string]func(Cmd) Result{},
@@ -34,7 +38,7 @@ func newTestSys(t *testing.T) *testSys {
 		now:      time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC),
 	}
 	s.localSys = &localSys{
-		root: t.TempDir(),
+		root: root,
 		runner: func(_ context.Context, cmd Cmd) (Result, error) {
 			line := strings.Join(cmd.Argv, " ")
 			if cmd.Dir != "" {
