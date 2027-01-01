@@ -195,7 +195,7 @@ more, such as packages it installed, a stack's volumes or an account.
 Prune lists those leftovers and asks about each:
 
 ```text
-Remove /srv/volumes/old-stack from web1? [y=yes, n=no (default), i=ignore, p=preview]
+Remove /srv/volumes/old-stack from web1? [y=yes, n=no (default), i=ignore, p=preview, d=directory]
 ```
 
 Answering `p` shows what's at a path, or which dependencies go with a package,
@@ -203,6 +203,21 @@ before asking again. For a group, prune lists the items before asking. An
 `also removes:` line names dependencies that go with the package above it;
 those dependencies count toward the number listed in the question. Use `e`
 to ask about each package separately or `p` to show the list again.
+
+When more of the host's leftovers are in the same directory as a path, or in
+one above it, `d` lists those directories and how many pending removals are
+under each:
+
+```text
+  1  /etc/app/conf.d/  3 pending removals
+  2  /etc/app/  5 pending removals
+  3  /etc/  6 pending removals
+Remove the leftovers under which directory on web1? [1-3, b=back (default)]
+```
+
+Picking one answers `y` for this path and any others under that directory
+that prune hasn't asked about yet, for this run only. Nothing else in the
+directory is removed.
 
 To keep a leftover, and stop apply and prune mentioning it again:
 

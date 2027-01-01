@@ -19,8 +19,8 @@ var pruneResources = host.ResourceList{
 func TestPrune_asksBeforeRemovingEachLeftover(t *testing.T) {
 	f := newRunnerFixture(t, pruneResources)
 	answers := map[string]string{
-		"Remove /srv/volumes/old from acidburn? [y=yes, n=no (default), p=preview] ":   "y",
-		"Remove /srv/volumes/older from acidburn? [y=yes, n=no (default), p=preview] ": "n",
+		"Remove /srv/volumes/old from acidburn? [y=yes, n=no (default), p=preview, d=directory] ": "y",
+		"Remove /srv/volumes/older from acidburn? [y=yes, n=no (default), p=preview] ":            "n",
 	}
 	f.runner.Ask = func(prompt string) (string, error) {
 		f.confirmed = append(f.confirmed, prompt)
@@ -117,7 +117,7 @@ func TestPrune_forgetAnswerDropsTheRecordInsteadOfIgnoring(t *testing.T) {
 	assert.Equal(
 		t,
 		[]string{
-			"Remove /srv/volumes/old from acidburn? [y=yes, n=no (default), i=ignore, p=preview] ",
+			"Remove /srv/volumes/old from acidburn? [y=yes, n=no (default), i=ignore, p=preview, d=directory] ",
 			"Remove /srv/volumes/written from acidburn? [y=yes, n=no (default), f=forget, p=preview] ",
 		},
 		f.confirmed,
@@ -156,6 +156,88 @@ func TestPrune_previewShowsAPathThenAsksAgain(t *testing.T) {
 	assert.Equal(t, []string{"/srv/volumes/old"}, agent.removed)
 	preview := "    data/\n    data/\\x1b[2Jfile\n    … 3 more entries\n"
 	assert.Equal(t, 2, strings.Count(f.out.String(), preview))
+}
+
+func TestPrune_directoryAnswerApprovesWhatsPendingUnderIt(t *testing.T) {
+	f := newRunnerFixture(t, pruneResources)
+	answers := []string{"n", "d", "2", "n", "n"}
+	f.runner.Ask = func(prompt string) (string, error) {
+		f.confirmed = append(f.confirmed, prompt)
+		answer := answers[0]
+		answers = answers[1:]
+		return answer, nil
+	}
+	first := &fakeAgent{
+		leftovers: map[string][]string{
+			"volumes:/srv/volumes": {
+				"/srv/volumes/a/kept",
+				"/srv/volumes/a/b/one",
+				"/srv/volumes/ab/other",
+				"/srv/volumes/a/b/two",
+				"/srv/volumes/a/three",
+			},
+		},
+		removeFailure: "/srv/volumes/a/b/two",
+	}
+	second := &fakeAgent{
+		leftovers: map[string][]string{
+			"volumes:/srv/volumes": {"/srv/volumes/a/b/one"},
+		},
+	}
+
+	err := f.runner.Prune(t.Context(), []target{f.target("acidburn", first), f.target("zerocool", second)})
+
+	require.ErrorIs(t, err, errFailed)
+	assert.Equal(
+		t,
+		[]string{
+			"Remove /srv/volumes/a/kept from acidburn? [y=yes, n=no (default), p=preview, d=directory] ",
+			"Remove /srv/volumes/a/b/one from acidburn? [y=yes, n=no (default), p=preview, d=directory] ",
+			"Remove the leftovers under which directory on acidburn? [1-4, b=back (default)] ",
+			"Remove /srv/volumes/ab/other from acidburn? [y=yes, n=no (default), p=preview, d=directory] ",
+			"Remove /srv/volumes/a/b/one from zerocool? [y=yes, n=no (default), p=preview] ",
+		},
+		f.confirmed,
+	)
+	assert.Contains(
+		t,
+		f.out.String(),
+		"    1  /srv/volumes/a/b/  2 pending removals\n"+
+			"    2  /srv/volumes/a/  3 pending removals\n"+
+			"    3  /srv/volumes/  4 pending removals\n"+
+			"    4  /srv/  4 pending removals\n",
+	)
+	assert.Equal(t, []string{"/srv/volumes/a/b/one", "/srv/volumes/a/three"}, first.removed)
+	assert.Contains(t, f.out.String(), "✗ acidburn: /srv/volumes/a/b/two: busy")
+	assert.Empty(t, second.removed)
+}
+
+func TestPrune_asksAgainWhenNoDirectoryIsChosen(t *testing.T) {
+	for _, choice := range []string{"", "b", "0", "3"} {
+		t.Run(
+			choice,
+			func(t *testing.T) {
+				f := newRunnerFixture(t, pruneResources)
+				answers := []string{"d", choice, "n", "n"}
+				f.runner.Ask = func(string) (string, error) {
+					answer := answers[0]
+					answers = answers[1:]
+					return answer, nil
+				}
+				agent := &fakeAgent{
+					leftovers: map[string][]string{
+						"volumes:/srv/volumes": {"/srv/volumes/old", "/srv/volumes/older"},
+					},
+				}
+
+				err := f.runner.Prune(t.Context(), []target{f.target("acidburn", agent)})
+
+				require.NoError(t, err)
+				assert.Empty(t, answers)
+				assert.Empty(t, agent.removed)
+			},
+		)
+	}
 }
 
 func TestPrune_reportsFailedPreviewThenAsksAgain(t *testing.T) {
@@ -303,10 +385,10 @@ func TestPrune_offersSecretsOnceTheirVolumesAreRemoved(t *testing.T) {
 	f := newRunnerFixture(t, nil)
 	dropped := withUnusedSecrets(f, "app", "kept", "gone")
 	answers := map[string]string{
-		"Remove /srv/volumes/app from acidburn? [y=yes, n=no (default), p=preview] ":    "y",
-		"Remove /srv/volumes/kept from acidburn? [y=yes, n=no (default), p=preview] ":   "n",
-		"acidburn: remove unused secrets app.db, app.token? [y=yes, n=no (default)] ":   "y",
-		"acidburn: remove unused secrets gone.db, gone.token? [y=yes, n=no (default)] ": "y",
+		"Remove /srv/volumes/app from acidburn? [y=yes, n=no (default), p=preview, d=directory] ": "y",
+		"Remove /srv/volumes/kept from acidburn? [y=yes, n=no (default), p=preview] ":             "n",
+		"acidburn: remove unused secrets app.db, app.token? [y=yes, n=no (default)] ":             "y",
+		"acidburn: remove unused secrets gone.db, gone.token? [y=yes, n=no (default)] ":           "y",
 	}
 	f.runner.Ask = func(prompt string) (string, error) {
 		f.confirmed = append(f.confirmed, prompt)
@@ -324,7 +406,7 @@ func TestPrune_offersSecretsOnceTheirVolumesAreRemoved(t *testing.T) {
 	assert.Equal(
 		t,
 		[]string{
-			"Remove /srv/volumes/app from acidburn? [y=yes, n=no (default), p=preview] ",
+			"Remove /srv/volumes/app from acidburn? [y=yes, n=no (default), p=preview, d=directory] ",
 			"Remove /srv/volumes/kept from acidburn? [y=yes, n=no (default), p=preview] ",
 			"acidburn: remove unused secrets app.db, app.token? [y=yes, n=no (default)] ",
 			"acidburn: remove unused secrets gone.db, gone.token? [y=yes, n=no (default)] ",

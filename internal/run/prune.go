@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -63,7 +64,9 @@ type leftover struct {
 	// tailnet".
 	where string
 	// label says what's removed, e.g. a path.
-	label  string
+	label string
+	// path, if set, is the path on the host that's removed.
+	path   string
 	remove func() error
 	// forget, if set, drops sensible's record of it, so it stays as it is
 	// and is no longer sensible's.
@@ -80,8 +83,11 @@ type leftover struct {
 	after *leftover
 	// each, if set, are the leftovers this offers together, any of which
 	// can be asked about on its own instead.
-	each    []*leftover
-	removed bool
+	each []*leftover
+	// approved is set once it's been agreed to along with others under the
+	// same directory, so it's removed without asking.
+	approved bool
+	removed  bool
 }
 
 func (l *leftover) place() string {
@@ -160,8 +166,8 @@ func (r *Runner) Prune(ctx context.Context, targets []target) error {
 
 	out.line("")
 	out.section("Pruning")
-	for _, l := range items {
-		ok, err := r.pruneOne(out, l)
+	for i, l := range items {
+		ok, err := r.pruneOne(out, l, items[i:])
 		if err != nil {
 			return errors.Join(err, failedErr(failed))
 		}
@@ -172,14 +178,18 @@ func (r *Runner) Prune(ctx context.Context, targets []target) error {
 
 // pruneOne asks what to do with a leftover and does it, reporting whether
 // that succeeded. It only returns an error if the question couldn't be
-// asked.
-func (r *Runner) pruneOne(out *renderer, l *leftover) (bool, error) {
+// asked. pending are the leftovers not dealt with yet, including l, which can
+// be approved along with it.
+func (r *Runner) pruneOne(out *renderer, l *leftover, pending []*leftover) (bool, error) {
 	if l.after != nil && !l.after.removed {
 		out.item(out.p.dim("- " + l.place() + ": " + l.label + "  kept with " + l.after.label))
 		return true, nil
 	}
 	if len(l.each) > 0 {
 		return r.pruneEach(out, l)
+	}
+	if l.approved {
+		return doLeftover(out, l, l.remove, ""), nil
 	}
 	prompt := fmt.Sprintf("Remove %s from %s? ", l.label, l.place())
 	if l.question != "" {
@@ -196,17 +206,13 @@ func (r *Runner) pruneOne(out *renderer, l *leftover) (bool, error) {
 	if l.preview != nil {
 		choices += ", p=preview"
 	}
-	var answer string
-	for {
-		var err error
-		answer, err = r.Ask(prompt + "[" + choices + "] ")
-		if err != nil {
-			return false, err
-		}
-		if l.preview == nil || (answer != "p" && answer != "preview") {
-			break
-		}
-		out.item(previewLines(l, out.p)...)
+	dirs := sharedDirs(l, pending)
+	if len(dirs) > 0 {
+		choices += ", d=directory"
+	}
+	answer, err := r.askAbout(out, l, prompt+"["+choices+"] ", dirs)
+	if err != nil {
+		return false, err
 	}
 	keeping := keep != nil && (answer == keepWord[:1] || answer == keepWord)
 	if !keeping && answer != "y" && answer != "yes" {
@@ -219,7 +225,88 @@ func (r *Runner) pruneOne(out *renderer, l *leftover) (bool, error) {
 	return doLeftover(out, l, l.remove, ""), nil
 }
 
+// askAbout asks the question until it's answered with something other than a
+// preview or going back from choosing a directory. Choosing a directory
+// answers yes.
+func (r *Runner) askAbout(out *renderer, l *leftover, question string, dirs []sharedDir) (string, error) {
+	for {
+		answer, err := r.Ask(question)
+		switch {
+		case err != nil:
+			return "", err
+		case l.preview != nil && (answer == "p" || answer == "preview"):
+			out.item(previewLines(l, out.p)...)
+		case len(dirs) > 0 && (answer == "d" || answer == "directory"):
+			if err := r.approveDir(out, l, dirs); err != nil {
+				return "", err
+			}
+			if l.approved {
+				return "yes", nil
+			}
+		default:
+			return answer, nil
+		}
+	}
+}
+
 const pruneYesNo = "y=yes, n=no (default)"
+
+// sharedDir is a directory with several pending leftovers under it.
+type sharedDir struct {
+	path   string
+	covers []*leftover
+}
+
+// sharedDirs lists the directories above l, nearest first, that have other
+// pending leftovers on its host under them. It leaves out the root.
+func sharedDirs(l *leftover, pending []*leftover) []sharedDir {
+	if l.path == "" {
+		return nil
+	}
+	var dirs []sharedDir
+	for dir := filepath.Dir(l.path); dir != "/"; dir = filepath.Dir(dir) {
+		d := sharedDir{path: dir + "/"}
+		for _, other := range pending {
+			if other.h == l.h && strings.HasPrefix(other.path, d.path) {
+				d.covers = append(d.covers, other)
+			}
+		}
+		if len(d.covers) > 1 {
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs
+}
+
+// approveDir asks which of the directories to approve, if any, and approves
+// what it covers.
+func (r *Runner) approveDir(out *renderer, l *leftover, dirs []sharedDir) error {
+	lines := make([]string, len(dirs))
+	for i, d := range dirs {
+		lines[i] = fmt.Sprintf("  %d  %s", i+1, printable(d.path)) + out.p.dim(
+			"  "+plural(len(d.covers), "pending removal"),
+		)
+	}
+	out.item(lines...)
+	which := "1"
+	if len(dirs) > 1 {
+		which = fmt.Sprintf("1-%d", len(dirs))
+	}
+	answer, err := r.Ask(
+		fmt.Sprintf("Remove the leftovers under which directory on %s? [%s, b=back (default)] ", l.place(), which),
+	)
+	if err != nil {
+		return err
+	}
+	n, err := strconv.Atoi(answer)
+	if err != nil || n < 1 || n > len(dirs) {
+		return nil
+	}
+	for _, c := range dirs[n-1].covers {
+		c.approved = true
+	}
+	return nil
+}
 
 // pruneEach lists a group of leftovers and asks whether to remove them all
 // or to ask about each.
@@ -250,7 +337,7 @@ func (r *Runner) pruneEach(out *renderer, l *leftover) (bool, error) {
 		case "e", "each":
 			ok := true
 			for _, m := range l.each {
-				mok, err := r.pruneOne(out, m)
+				mok, err := r.pruneOne(out, m, nil)
 				if err != nil {
 					return false, err
 				}
@@ -337,6 +424,7 @@ func (h *hostRun) findLeftovers() {
 				l.ignore = func() error { return h.ignore(f.ID, item) }
 			}
 			if filepath.IsAbs(item) {
+				l.path = filepath.Clean(item)
 				l.preview = func() (host.Previewed, error) { return h.agent.preview(f.ID, item) }
 			} else if len(l.with) > 0 {
 				l.preview = func() (host.Previewed, error) {
